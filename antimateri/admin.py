@@ -1,0 +1,290 @@
+"""Local Admin Dashboard FastAPI backend (localhost-only, token-protected)."""
+
+from __future__ import annotations
+
+import hmac
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from antimateri import __version__, platform_mac
+from antimateri.bridge import BridgeConfig, BridgeManager
+from antimateri.config import save_config
+from antimateri.scheduler import TaskScheduler
+from antimateri.security import SecurityError
+from antimateri.tools import RuntimeContext
+from antimateri.tools.context_tools import ensure_context_files
+from antimateri.tools.skills import SkillManager
+from antimateri.tunnel import TunnelManager
+
+
+class ConfigUpdateRequest(BaseModel):
+    access_scope: Literal["full", "project_folders", "read_only"] | None = None
+    allowed_paths: list[str] | None = None
+    tool_policies: dict[str, Literal["allow", "ask", "deny"]] | None = None
+    auth_mode: Literal["oauth", "token"] | None = None
+
+
+class TunnelStartRequest(BaseModel):
+    mode: Literal["none", "cloudflare", "tailscale"]
+    expose: Literal["funnel", "private"] = "funnel"
+
+
+class ContextUpdateRequest(BaseModel):
+    memory: str | None = None
+    rules: str | None = None
+
+
+class ScheduleCreateRequest(BaseModel):
+    name: str
+    command: str
+    interval_seconds: int = 300
+    cwd: str | None = None
+
+
+class ScheduleToggleRequest(BaseModel):
+    enabled: bool
+
+
+class AutostartUpdateRequest(BaseModel):
+    enabled: bool
+
+
+class SkillSaveRequest(BaseModel):
+    name: str
+    content: str
+
+
+def create_admin_app(
+    ctx: RuntimeContext,
+    admin_token: str,
+    tunnel_manager: TunnelManager,
+    base_dir: Path,
+    scheduler: TaskScheduler | None = None,
+    bridge_manager: BridgeManager | None = None,
+    secret_token: str = "",
+) -> FastAPI:
+    """Create the Local Admin Dashboard FastAPI app."""
+    app = FastAPI(title="Antimateri Local Admin", version=__version__)
+    web_dir = base_dir / "web"
+    task_scheduler = scheduler or TaskScheduler(ctx, base_dir)
+    bridges = bridge_manager or BridgeManager(base_dir)
+    skill_manager = SkillManager(
+        base_dir=base_dir,
+        include_global=ctx.config.include_global_skills,
+    )
+    resolved_secret = secret_token
+    if not resolved_secret:
+        secret_file = base_dir / "secret-token.txt"
+        if secret_file.exists():
+            resolved_secret = secret_file.read_text(encoding="utf-8").strip()
+
+    def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
+        if not x_admin_token or not hmac.compare_digest(x_admin_token.strip(), admin_token):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Token")
+
+    @app.get("/api/health")
+    async def api_health() -> dict[str, str]:
+        return {"status": "ok", "service": "antimateri-admin", "version": __version__}
+
+    @app.get("/api/secret-token", dependencies=[Depends(require_admin)])
+    async def api_secret_token() -> dict[str, str]:
+        return {"secret_token": resolved_secret}
+
+    @app.get("/api/status", dependencies=[Depends(require_admin)])
+    async def api_status() -> dict[str, Any]:
+        ts = tunnel_manager.status
+        mcp_url = f"{ts.url.rstrip('/')}/mcp"
+        return {
+            "version": __version__,
+            "mcp_url": mcp_url,
+            "local_mcp_url": f"http://{ctx.config.mcp_host}:{ctx.config.mcp_port}/mcp",
+            "auth_mode": ctx.config.auth.mode,
+            "access_scope": ctx.config.access_scope,
+            "tunnel": {
+                "mode": ts.mode,
+                "active": ts.active,
+                "url": ts.url,
+                "message": ts.message,
+            },
+            "system": platform_mac.get_system_info(),
+            "pending_approvals_count": len(ctx.approval_queue.list_pending()),
+        }
+
+    @app.post("/api/tunnel/start", dependencies=[Depends(require_admin)])
+    async def api_tunnel_start(payload: TunnelStartRequest) -> dict[str, Any]:
+        status = tunnel_manager.start(mode=payload.mode, expose=payload.expose)
+        ctx.config.tunnel.mode = payload.mode
+        ctx.config.tunnel.expose = payload.expose
+        save_config(ctx.config, base_dir)
+        return {
+            "mcp_url": f"{status.url.rstrip('/')}/mcp",
+            "tunnel": {
+                "mode": status.mode,
+                "active": status.active,
+                "url": status.url,
+                "message": status.message,
+            },
+        }
+
+    @app.get("/api/config", dependencies=[Depends(require_admin)])
+    async def api_get_config() -> dict[str, Any]:
+        return ctx.config.model_dump()
+
+    @app.put("/api/config", dependencies=[Depends(require_admin)])
+    async def api_update_config(payload: ConfigUpdateRequest) -> dict[str, Any]:
+        if payload.access_scope is not None:
+            ctx.config.access_scope = payload.access_scope
+        if payload.allowed_paths is not None:
+            ctx.config.allowed_paths = [p.strip() for p in payload.allowed_paths if p.strip()]
+        if payload.tool_policies is not None:
+            for k, v in payload.tool_policies.items():
+                ctx.config.tool_policies[k] = v
+        if payload.auth_mode is not None:
+            ctx.config.auth.mode = payload.auth_mode
+        save_config(ctx.config, base_dir)
+        return ctx.config.model_dump()
+
+    @app.get("/api/approvals", dependencies=[Depends(require_admin)])
+    async def api_list_approvals() -> dict[str, Any]:
+        return {"pending": ctx.approval_queue.list_pending()}
+
+    @app.post("/api/approvals/{request_id}/approve", dependencies=[Depends(require_admin)])
+    async def api_approve(request_id: str) -> dict[str, Any]:
+        if not ctx.approval_queue.resolve(request_id, True):
+            raise HTTPException(status_code=404, detail="Approval request not found or expired")
+        return {"ok": True, "id": request_id, "decision": "approved"}
+
+    @app.post("/api/approvals/{request_id}/deny", dependencies=[Depends(require_admin)])
+    async def api_deny(request_id: str) -> dict[str, Any]:
+        if not ctx.approval_queue.resolve(request_id, False):
+            raise HTTPException(status_code=404, detail="Approval request not found or expired")
+        return {"ok": True, "id": request_id, "decision": "denied"}
+
+    @app.get("/api/logs", dependencies=[Depends(require_admin)])
+    async def api_logs(limit: int = 100) -> dict[str, Any]:
+        return {"logs": ctx.audit_logger.recent(limit=limit)}
+
+    @app.get("/api/context", dependencies=[Depends(require_admin)])
+    async def api_get_context() -> dict[str, str]:
+        mem_path, rules_path = ensure_context_files(base_dir)
+        return {
+            "memory": mem_path.read_text(encoding="utf-8"),
+            "rules": rules_path.read_text(encoding="utf-8"),
+        }
+
+    @app.put("/api/context", dependencies=[Depends(require_admin)])
+    async def api_update_context(payload: ContextUpdateRequest) -> dict[str, str]:
+        mem_path, rules_path = ensure_context_files(base_dir)
+        if payload.memory is not None:
+            mem_path.write_text(payload.memory, encoding="utf-8")
+        if payload.rules is not None:
+            rules_path.write_text(payload.rules, encoding="utf-8")
+        return {
+            "memory": mem_path.read_text(encoding="utf-8"),
+            "rules": rules_path.read_text(encoding="utf-8"),
+        }
+
+    @app.get("/api/schedules", dependencies=[Depends(require_admin)])
+    async def api_list_schedules() -> dict[str, Any]:
+        return {"tasks": task_scheduler.list_tasks()}
+
+    @app.post("/api/schedules", dependencies=[Depends(require_admin)])
+    async def api_create_schedule(payload: ScheduleCreateRequest) -> dict[str, Any]:
+        try:
+            task = task_scheduler.add_task(
+                name=payload.name,
+                command=payload.command,
+                interval_seconds=payload.interval_seconds,
+                cwd=payload.cwd,
+            )
+            return task.model_dump()
+        except SecurityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.patch("/api/schedules/{task_id}", dependencies=[Depends(require_admin)])
+    async def api_toggle_schedule(task_id: str, payload: ScheduleToggleRequest) -> dict[str, Any]:
+        task = task_scheduler.toggle_task(task_id, payload.enabled)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Scheduled task not found")
+        return task.model_dump()
+
+    @app.delete("/api/schedules/{task_id}", dependencies=[Depends(require_admin)])
+    async def api_delete_schedule(task_id: str) -> dict[str, Any]:
+        if not task_scheduler.delete_task(task_id):
+            raise HTTPException(status_code=404, detail="Scheduled task not found")
+        return {"ok": True, "id": task_id}
+
+    @app.get("/api/bridges", dependencies=[Depends(require_admin)])
+    async def api_list_bridges() -> dict[str, Any]:
+        return {"bridges": bridges.list_bridges()}
+
+    @app.post("/api/bridges", dependencies=[Depends(require_admin)])
+    async def api_upsert_bridge(payload: BridgeConfig) -> dict[str, Any]:
+        saved = bridges.upsert_bridge(payload)
+        return saved.model_dump()
+
+    @app.delete("/api/bridges/{name}", dependencies=[Depends(require_admin)])
+    async def api_delete_bridge(name: str) -> dict[str, Any]:
+        if not bridges.delete_bridge(name):
+            raise HTTPException(status_code=404, detail="Bridge not found")
+        return {"ok": True, "name": name}
+
+    @app.get("/api/autostart", dependencies=[Depends(require_admin)])
+    async def api_get_autostart() -> dict[str, Any]:
+        return platform_mac.get_autostart_status()
+
+    @app.post("/api/autostart", dependencies=[Depends(require_admin)])
+    async def api_set_autostart(payload: AutostartUpdateRequest) -> dict[str, Any]:
+        mode = ctx.config.tunnel.mode or "cloudflare"
+        return platform_mac.set_autostart(
+            enabled=payload.enabled,
+            base_dir=base_dir,
+            mode=mode,
+        )
+
+    @app.get("/api/tokens", dependencies=[Depends(require_admin)])
+    async def api_tokens() -> dict[str, Any]:
+        return ctx.audit_logger.token_summary()
+
+    @app.get("/api/skills", dependencies=[Depends(require_admin)])
+    async def api_list_skills() -> dict[str, Any]:
+        return {"skills": skill_manager.list_skills()}
+
+    @app.get("/api/skills/{name}", dependencies=[Depends(require_admin)])
+    async def api_read_skill(name: str) -> dict[str, Any]:
+        try:
+            return skill_manager.read_skill(name)
+        except SecurityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Skill not found")
+
+    @app.post("/api/skills", dependencies=[Depends(require_admin)])
+    async def api_save_skill(payload: SkillSaveRequest) -> dict[str, Any]:
+        try:
+            return skill_manager.save_skill(payload.name, payload.content)
+        except (SecurityError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/skills/{name}", dependencies=[Depends(require_admin)])
+    async def api_delete_skill(name: str) -> dict[str, Any]:
+        try:
+            if not skill_manager.delete_skill(name):
+                raise HTTPException(status_code=404, detail="Local skill not found")
+            return {"ok": True, "slug": name}
+        except SecurityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    if web_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+        @app.get("/")
+        async def index() -> FileResponse:
+            return FileResponse(str(web_dir / "index.html"))
+
+    return app

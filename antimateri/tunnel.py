@@ -1,0 +1,232 @@
+"""Tunnel manager supporting none, Tailscale (Funnel/Serve), and cloudflared."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass
+class TunnelStatus:
+    mode: str
+    active: bool
+    url: str
+    message: str
+
+
+class TunnelManager:
+    """Manages optional HTTPS tunneling for the local MCP server."""
+
+    def __init__(self, base_dir: Path, mcp_port: int = 8767) -> None:
+        self.base_dir = base_dir
+        self.mcp_port = mcp_port
+        self._proc: subprocess.Popen[str] | None = None
+        self.status = TunnelStatus(
+            mode="none",
+            active=False,
+            url=f"http://127.0.0.1:{mcp_port}",
+            message="Local-only mode",
+        )
+
+    def _write_public_url(self, url: str) -> None:
+        (self.base_dir / "public-url.txt").write_text(url + "\n", encoding="utf-8")
+
+    def start(self, mode: str = "none", expose: str = "funnel") -> TunnelStatus:
+        self.stop()
+        local_url = f"http://127.0.0.1:{self.mcp_port}"
+
+        if mode == "none":
+            self.status = TunnelStatus(
+                mode="none",
+                active=False,
+                url=local_url,
+                message="Local-only mode (127.0.0.1)",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        if mode == "tailscale":
+            return self._start_tailscale(expose=expose, local_url=local_url)
+
+        if mode == "cloudflare":
+            return self._start_cloudflare(local_url=local_url)
+
+        self.status = TunnelStatus(
+            mode=mode,
+            active=False,
+            url=local_url,
+            message=f"Unsupported tunnel mode '{mode}'; falling back to local-only.",
+        )
+        self._write_public_url(f"{local_url}/mcp")
+        return self.status
+
+    def _start_tailscale(self, expose: str, local_url: str) -> TunnelStatus:
+        binary = shutil.which("tailscale")
+        if not binary:
+            self.status = TunnelStatus(
+                mode="tailscale",
+                active=False,
+                url=local_url,
+                message="Tailscale CLI not found. Install Tailscale for macOS and sign in.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        subcmd = "funnel" if expose == "funnel" else "serve"
+        res = subprocess.run(
+            [binary, subcmd, "--bg", str(self.mcp_port)],
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip() or f"tailscale {subcmd} failed."
+            self.status = TunnelStatus(
+                mode="tailscale",
+                active=False,
+                url=local_url,
+                message=f"Tailscale error: {err}",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        dns_name = self._get_tailscale_dns_name(binary)
+        url = f"https://{dns_name}" if dns_name else local_url
+        self.status = TunnelStatus(
+            mode="tailscale",
+            active=bool(dns_name),
+            url=url,
+            message=f"Tailscale {subcmd} active" if dns_name else "Tailscale started; DNS name unavailable",
+        )
+        self._write_public_url(f"{url}/mcp")
+        return self.status
+
+    @staticmethod
+    def _get_tailscale_dns_name(binary: str) -> str | None:
+        st = subprocess.run(
+            [binary, "status", "--json"],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if st.returncode != 0:
+            return None
+        try:
+            data = json.loads(st.stdout)
+            dns_name = data.get("Self", {}).get("DNSName", "")
+            return dns_name.rstrip(".") or None
+        except Exception:
+            return None
+
+    def _start_cloudflare(self, local_url: str) -> TunnelStatus:
+        venv_bin = self.base_dir / ".venv" / "bin" / "cloudflared"
+        binary = shutil.which("cloudflared") or (str(venv_bin) if venv_bin.exists() else None)
+        if not binary:
+            self.status = TunnelStatus(
+                mode="cloudflare",
+                active=False,
+                url=local_url,
+                message="cloudflared not found. Install via: brew install cloudflared",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        log_path = self.base_dir / "logs" / "cloudflared.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_file = log_path.open("a", encoding="utf-8")
+
+        self._proc = subprocess.Popen(
+            [binary, "tunnel", "--url", local_url],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        found_url: str | None = None
+        registered = False
+        deadline = time.time() + 15
+        reg_deadline: float | None = None
+        pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+
+        while time.time() < deadline and self._proc.stdout is not None:
+            if self._proc.poll() is not None:
+                break
+            line = self._proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            log_file.write(line)
+            log_file.flush()
+            if found_url is None:
+                match = pattern.search(line)
+                if match:
+                    found_url = match.group(0)
+                    reg_deadline = time.time() + 5
+                    deadline = max(deadline, reg_deadline)
+            elif "Registered tunnel connection" in line:
+                registered = True
+                break
+            elif reg_deadline is not None and time.time() >= reg_deadline:
+                break
+
+        def _drain_stdout(proc: subprocess.Popen[str], fh) -> None:
+            try:
+                if proc.stdout is not None:
+                    for extra in proc.stdout:
+                        fh.write(extra)
+                        fh.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+
+        if self._proc.poll() is None:
+            threading.Thread(
+                target=_drain_stdout, args=(self._proc, log_file), daemon=True
+            ).start()
+        else:
+            log_file.close()
+
+        if found_url and self._proc.poll() is None:
+            msg = (
+                "Cloudflare Quick Tunnel active"
+                if registered
+                else "Cloudflare Quick Tunnel started (connecting)"
+            )
+            self.status = TunnelStatus(
+                mode="cloudflare",
+                active=True,
+                url=found_url,
+                message=msg,
+            )
+            self._write_public_url(f"{found_url}/mcp")
+        else:
+            self.status = TunnelStatus(
+                mode="cloudflare",
+                active=False,
+                url=local_url,
+                message="cloudflared exited or failed to establish trycloudflare URL.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+        return self.status
+
+    def stop(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+        self._proc = None

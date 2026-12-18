@@ -1,0 +1,1 @@
+{"toolbar-capability":{"identifier":"toolbar-capability","description":"Capabilities strictly scoped to the local toolbar webview only.","local":true,"windows":["main"],"webviews":["toolbar"],"permissions":["core:default"]}}

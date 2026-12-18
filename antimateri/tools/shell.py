@@ -1,0 +1,69 @@
+"""Shell execution MCP tool guarded by PathGuard and CommandGuard."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from antimateri.security import CommandGuard, SecurityError
+from antimateri.tools import RuntimeContext, execute_with_guardrails
+
+MAX_OUTPUT_BYTES = 32 * 1024
+
+
+def _truncate(data: bytes) -> str:
+    if len(data) <= MAX_OUTPUT_BYTES:
+        return data.decode("utf-8", errors="replace")
+    prefix = data[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
+    return prefix + f"\n...[truncated {len(data) - MAX_OUTPUT_BYTES} bytes]"
+
+
+async def run_shell_impl(
+    ctx: RuntimeContext, command: str, cwd: str | None = None, timeout: int = 30
+) -> dict[str, Any]:
+    if ctx.config.access_scope == "read_only":
+        raise SecurityError("Shell execution blocked when access_scope is 'read_only'.")
+
+    CommandGuard.check(command)
+
+    if cwd:
+        work_dir = ctx.path_guard().resolve(cwd, write=False)
+    else:
+        fallback = ctx.config.allowed_paths[0] if ctx.config.allowed_paths else "~"
+        work_dir = ctx.path_guard().resolve(fallback, write=False)
+
+    proc = await asyncio.create_subprocess_exec(
+        "/bin/zsh",
+        "-c",
+        command,
+        cwd=str(work_dir),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=max(1, timeout))
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise TimeoutError(f"Command timed out after {timeout}s.")
+
+    return {
+        "exit_code": proc.returncode,
+        "cwd": str(work_dir),
+        "stdout": _truncate(stdout_b),
+        "stderr": _truncate(stderr_b),
+    }
+
+
+def register_shell_tools(mcp_server: Any, ctx: RuntimeContext) -> None:
+    @mcp_server.tool()
+    async def run_shell(
+        command: str, cwd: str | None = None, timeout: int = 30
+    ) -> dict[str, Any]:
+        """Run a zsh shell command inside an allowed directory."""
+        return await execute_with_guardrails(
+            ctx,
+            "run_shell",
+            {"command": command, "cwd": cwd or "", "timeout": timeout},
+            lambda: run_shell_impl(ctx, command, cwd, timeout),
+        )

@@ -1,0 +1,36 @@
+{
+  "mcp_host": "127.0.0.1",
+  "mcp_port": 8767,
+  "admin_host": "127.0.0.1",
+  "admin_port": 8768,
+  "auth": {
+    "mode": "oauth",
+    "issuer": "http://127.0.0.1:8767"
+  },
+  "access_scope": "project_folders",
+  "allowed_paths": [
+    "~/Documents",
+    "~/Desktop"
+  ],
+  "tool_policies": {
+    "list_dir": "allow",
+    "read_file": "allow",
+    "search_files": "allow",
+    "write_file": "ask",
+    "edit_file": "ask",
+    "run_shell": "ask",
+    "git_status": "allow",
+    "git_diff": "allow",
+    "git_log": "allow",
+    "git_branch": "allow",
+    "git_commit": "ask",
+    "system_info": "allow",
+    "clipboard_get": "allow",
+    "clipboard_set": "ask",
+    "open_app": "ask"
+  },
+  "tunnel": {
+    "mode": "none",
+    "expose": "funnel"
+  }
+}

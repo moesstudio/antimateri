@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antimateri — Local Admin Dashboard</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="login-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>Antimateri Admin Login</h2>
+      <p>Paste the token from <code>admin-token.txt</code> to unlock the local dashboard.</p>
+      <form id="login-form">
+        <input id="admin-token-input" type="password" placeholder="Admin token" required />
+        <button type="submit" class="btn primary">Unlock Dashboard</button>
+      </form>
+      <p id="login-error" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/favicon.png" alt="Antimateri icon" class="brand-icon" width="24" height="24" />
+      <h1>Antimateri</h1>
+      <span class="badge" id="version-badge">v0.1.0</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="refresh-btn" class="btn">Refresh</button>
+      <button id="logout-btn" class="btn">Lock</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card panel quick-connect">
+      <div class="panel-header">
+        <h2>Quick Connect to Gemini Web</h2>
+        <span id="quick-copy-status" class="muted"></span>
+      </div>
+      <div class="quick-steps">
+        <span>1. Click <strong>Copy MCP URL</strong> and paste into Gemini Web.</span>
+        <span>2. Click <strong>Copy Secret Token</strong> and paste on the OAuth approve screen.</span>
+        <span>3. Approve or deny sensitive actions live in <strong>Pending Approvals</strong> below.</span>
+      </div>
+      <div class="btn-group">
+        <button id="quick-copy-url-btn" class="btn primary">Copy MCP URL</button>
+        <button id="copy-secret-btn" class="btn">Copy Secret Token</button>
+      </div>
+    </section>
+
+    <section class="grid-cards">
+      <div class="card">
+        <div class="card-label">MCP Endpoint</div>
+        <div class="endpoint-row">
+          <code id="mcp-url">—</code>
+          <button id="copy-url-btn" class="btn small">Copy</button>
+        </div>
+        <div class="muted" id="auth-mode-label">Auth: —</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">Tunnel Status</div>
+        <div class="card-value" id="tunnel-mode">—</div>
+        <div class="muted" id="tunnel-message">—</div>
+        <div class="btn-group">
+          <button class="btn small" data-tunnel="none">Local</button>
+          <button class="btn small primary" data-tunnel="cloudflare">Cloudflare HTTPS</button>
+          <button class="btn small" data-tunnel="tailscale">Tailscale</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">macOS Host</div>
+        <div class="card-value" id="host-name">—</div>
+        <div class="muted" id="os-info">—</div>
+        <div class="btn-group">
+          <button id="autostart-btn" class="btn small">Autostart on Login: —</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-header">
+        <h2>Pending Approvals</h2>
+        <span class="badge" id="pending-count">0</span>
+      </div>
+      <div id="approvals-list" class="approvals-list">
+        <p class="muted">No pending approval requests.</p>
+      </div>
+    </section>
+
+    <section class="two-col">
+      <div class="card panel">
+        <h2>Access Scope &amp; Allowed Paths</h2>
+        <div class="field">
+          <label for="access-scope">Access Scope</label>
+          <select id="access-scope">
+            <option value="project_folders">project_folders (Allowed Paths only)</option>
+            <option value="read_only">read_only (Read inside Allowed Paths)</option>
+            <option value="full">full (Unrestricted filesystem)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="auth-mode">MCP Auth Mode</label>
+          <select id="auth-mode">
+            <option value="oauth">oauth (OAuth 2.1 + PKCE)</option>
+            <option value="token">token (Bearer / Secret URL)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="allowed-paths">Allowed Paths (one per line)</label>
+          <textarea id="allowed-paths" rows="4"></textarea>
+        </div>
+        <button id="save-scope-btn" class="btn primary">Save Scope Settings</button>
+        <span id="save-status" class="muted"></span>
+      </div>
+
+      <div class="card panel">
+        <h2>Tool Policies</h2>
+        <div class="table-wrap">
+          <table id="policies-table">
+            <thead>
+              <tr><th>Tool</th><th>Policy</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-header">
+        <h2>Memory &amp; Agent Rules</h2>
+        <span id="context-save-status" class="muted"></span>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label for="memory-editor">memory.md</label>
+          <textarea id="memory-editor" rows="7"></textarea>
+        </div>
+        <div class="field">
+          <label for="rules-editor">AGENT_RULES.md</label>
+          <textarea id="rules-editor" rows="7"></textarea>
+        </div>
+      </div>
+      <button id="save-context-btn" class="btn primary">Save Memory &amp; Rules</button>
+    </section>
+
+    <section class="two-col">
+      <div class="card panel">
+        <h2>Scheduled Tasks</h2>
+        <form id="schedule-form" class="inline-form">
+          <input id="sched-name" type="text" placeholder="Task name" required />
+          <input id="sched-cmd" type="text" placeholder="Shell command (e.g. git status)" required />
+          <div class="inline-row">
+            <input id="sched-interval" type="number" min="10" value="300" placeholder="Interval (s)" required />
+            <input id="sched-cwd" type="text" placeholder="Working dir (optional)" />
+            <button type="submit" class="btn primary">Add Task</button>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table id="schedules-table">
+            <thead>
+              <tr><th>Name</th><th>Interval</th><th>Status</th><th>Actions</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card panel">
+        <h2>External MCP Bridges</h2>
+        <form id="bridge-form" class="inline-form">
+          <div class="inline-row">
+            <input id="bridge-name" type="text" placeholder="Bridge name (e.g. github)" required />
+            <select id="bridge-transport">
+              <option value="stdio">stdio</option>
+              <option value="http">http</option>
+            </select>
+          </div>
+          <div class="inline-row">
+            <input id="bridge-target" type="text" placeholder="Command (stdio) or URL (http)" required />
+            <input id="bridge-args" type="text" placeholder="Args (space-separated, optional)" />
+            <button type="submit" class="btn primary">Save Bridge</button>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table id="bridges-table">
+            <thead>
+              <tr><th>Name</th><th>Transport</th><th>Target</th><th>Action</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-header">
+        <h2>MCP Token Usage (Estimated)</h2>
+        <span class="badge" id="token-total-badge">0 tokens</span>
+      </div>
+      <div class="token-stats" id="token-stats">
+        <span>Calls: <strong id="tok-calls">0</strong></span>
+        <span>Input: <strong id="tok-in">0</strong></span>
+        <span>Output: <strong id="tok-out">0</strong></span>
+      </div>
+      <div class="table-wrap">
+        <table id="tokens-table">
+          <thead>
+            <tr><th>Tool</th><th>Calls</th><th>Input</th><th>Output</th><th>Total</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-header">
+        <h2>Permanent Skills (SKILL.md)</h2>
+        <span id="skill-save-status" class="muted"></span>
+      </div>
+      <div class="two-col">
+        <div class="table-wrap">
+          <table id="skills-table">
+            <thead>
+              <tr><th>Skill</th><th>Source</th><th>Action</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <form id="skill-form" class="inline-form">
+          <input id="skill-name" type="text" placeholder="Skill slug (e.g. deploy-helper)" required />
+          <textarea id="skill-content" rows="7" placeholder="---&#10;name: deploy-helper&#10;description: Deploy guide&#10;---&#10;&#10;# Instructions..." required></textarea>
+          <button type="submit" class="btn primary">Save Permanent Skill</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <h2>Live Audit Logs</h2>
+      <div class="table-wrap">
+        <table id="logs-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Tool</th>
+              <th>Decision</th>
+              <th>Status</th>
+              <th>Duration</th>
+              <th>Args</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
