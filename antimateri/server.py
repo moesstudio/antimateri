@@ -58,6 +58,7 @@ def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
     transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     mcp_subapp = mcp_server.streamable_http_app(
         streamable_http_path="/mcp",
+        stateless_http=True,
         transport_security=transport_security,
     )
 
