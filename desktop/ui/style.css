@@ -41,7 +41,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 14px 0 80px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }

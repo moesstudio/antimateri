@@ -258,11 +258,15 @@ fn main() {
             copy_secret_token
         ])
         .setup(move |app| {
-            let window = WindowBuilder::new(app, "main")
+            let window_builder = WindowBuilder::new(app, "main")
                 .title("Antimateri")
                 .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-                .min_inner_size(960.0, 640.0)
-                .build()?;
+                .min_inner_size(960.0, 640.0);
+            #[cfg(target_os = "macos")]
+            let window_builder = window_builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            let window = window_builder.build()?;
 
             let toolbar_builder =
                 WebviewBuilder::new("toolbar", WebviewUrl::App("index.html".into()));
