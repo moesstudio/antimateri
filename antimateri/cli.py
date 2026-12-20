@@ -34,7 +34,11 @@ async def run_servers(mode: str | None = None) -> None:
         audit_logger=AuditLogger(log_file=base_dir / "logs" / "audit.jsonl"),
         base_dir=base_dir,
     )
-    auth_manager = AuthManager(secret_token=secret_token, issuer=tunnel_status.url)
+    auth_manager = AuthManager(
+        secret_token=secret_token,
+        issuer=tunnel_status.url,
+        state_file=base_dir / "oauth-state.json",
+    )
     scheduler = TaskScheduler(ctx=ctx, base_dir=base_dir)
     bridge_manager = BridgeManager(base_dir=base_dir)
 

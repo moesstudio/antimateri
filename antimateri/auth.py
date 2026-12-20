@@ -6,11 +6,14 @@ import base64
 import hashlib
 import hmac
 import html
+import json
+import os
 import secrets
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -76,15 +79,59 @@ class AuthManager:
         issuer: str = "http://127.0.0.1:8767",
         rate_limit_max: int = 20,
         rate_limit_window: int = 60,
+        state_file: Path | None = None,
     ) -> None:
         self.secret_token = secret_token
         self.issuer = issuer.rstrip("/")
+        self.state_file = state_file
         self.clients: dict[str, RegisteredClient] = {}
         self.auth_codes: dict[str, AuthCodeRecord] = {}
         self.access_tokens: dict[str, TokenRecord] = {}
         self.rate_limiter = RateLimiter(
             max_requests=rate_limit_max, window_seconds=rate_limit_window
         )
+        self._load_state()
+
+    def _load_state(self) -> None:
+        if self.state_file is None or not self.state_file.exists():
+            return
+        try:
+            raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+            now = time.time()
+            for cid, cdata in raw.get("clients", {}).items():
+                self.clients[cid] = RegisteredClient(**cdata)
+            for tok, tdata in raw.get("access_tokens", {}).items():
+                rec = TokenRecord(**tdata)
+                if now <= rec.expires_at:
+                    self.access_tokens[tok] = rec
+        except Exception:
+            pass
+
+    def _save_state(self) -> None:
+        if self.state_file is None:
+            return
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        valid_tokens = {
+            tok: asdict(rec)
+            for tok, rec in self.access_tokens.items()
+            if now <= rec.expires_at
+        }
+        payload = {
+            "clients": {cid: asdict(rec) for cid, rec in self.clients.items()},
+            "access_tokens": valid_tokens,
+        }
+        tmp = self.state_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(self.state_file)
+        try:
+            os.chmod(self.state_file, 0o600)
+        except OSError:
+            pass
 
     def verify_bearer(self, token: str | None) -> bool:
         """Verify either a legacy secret token or a valid issued OAuth access token."""
@@ -134,6 +181,7 @@ class AuthManager:
             redirect_uris=[str(u) for u in redirect_uris],
         )
         self.clients[client_id] = rec
+        self._save_state()
         return {
             "client_id": rec.client_id,
             "client_name": rec.client_name,
@@ -195,13 +243,14 @@ class AuthManager:
             raise HTTPException(status_code=400, detail="PKCE code_verifier verification failed")
 
         token = f"am_tok_{secrets.token_urlsafe(32)}"
-        ttl = 3600 * 24
+        ttl = 3600 * 24 * 30
         self.access_tokens[token] = TokenRecord(
             access_token=token,
             client_id=rec.client_id,
             scope=rec.scope,
             expires_at=time.time() + ttl,
         )
+        self._save_state()
         return {
             "access_token": token,
             "token_type": "Bearer",

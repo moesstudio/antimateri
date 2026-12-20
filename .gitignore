@@ -5,6 +5,7 @@ __pycache__/
 config.json
 secret-token.txt
 admin-token.txt
+oauth-state.json
 public-url.txt
 memory.md
 AGENT_RULES.md

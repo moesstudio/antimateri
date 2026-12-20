@@ -128,3 +128,42 @@ def test_oauth_rate_limiting_returns_429() -> None:
     assert client.post("/oauth/authorize", data=payload).status_code == 403
     assert client.post("/oauth/authorize", data=payload).status_code == 403
     assert client.post("/oauth/authorize", data=payload).status_code == 429
+
+
+def test_oauth_state_persists_across_restarts(tmp_path) -> None:
+    state_file = tmp_path / "oauth-state.json"
+    mgr1 = AuthManager(
+        secret_token="super-secret-token",
+        issuer="http://testserver",
+        state_file=state_file,
+    )
+    reg = mgr1.register_client(
+        {"client_name": "Gemini Web", "redirect_uris": ["http://localhost:9999/cb"]}
+    )
+    verifier = "persistent-pkce-verifier-with-enough-length-12345"
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    code = mgr1.create_auth_code(
+        client_id=reg["client_id"],
+        redirect_uri="http://localhost:9999/cb",
+        code_challenge=challenge,
+    )
+    tok = mgr1.exchange_code(
+        code=code,
+        redirect_uri="http://localhost:9999/cb",
+        client_id=reg["client_id"],
+        code_verifier=verifier,
+    )
+    issued = tok["access_token"]
+    assert state_file.exists()
+
+    mgr2 = AuthManager(
+        secret_token="super-secret-token",
+        issuer="http://testserver",
+        state_file=state_file,
+    )
+    assert reg["client_id"] in mgr2.clients
+    assert mgr2.verify_bearer(issued) is True
