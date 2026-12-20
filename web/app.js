@@ -374,7 +374,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   } catch (_) {}
 });
 
-document.getElementById("logout-btn").addEventListener("click", () => {
+document.getElementById("logout-btn")?.addEventListener("click", () => {
   clearToken();
   showLogin();
 });
