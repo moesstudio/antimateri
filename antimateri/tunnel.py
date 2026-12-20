@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -126,9 +128,23 @@ class TunnelManager:
         except Exception:
             return None
 
-    def _start_cloudflare(self, local_url: str) -> TunnelStatus:
+    def _resolve_cloudflared(self) -> str | None:
+        env_bin = os.environ.get("ANTIMATERI_CLOUDFLARED")
+        if env_bin and Path(env_bin).is_file():
+            return env_bin
+        sidecar_bin = Path(sys.executable).resolve().parent / "cloudflared"
+        if sidecar_bin.is_file():
+            return str(sidecar_bin)
+        which_bin = shutil.which("cloudflared")
+        if which_bin:
+            return which_bin
         venv_bin = self.base_dir / ".venv" / "bin" / "cloudflared"
-        binary = shutil.which("cloudflared") or (str(venv_bin) if venv_bin.exists() else None)
+        if venv_bin.is_file():
+            return str(venv_bin)
+        return None
+
+    def _start_cloudflare(self, local_url: str) -> TunnelStatus:
+        binary = self._resolve_cloudflared()
         if not binary:
             self.status = TunnelStatus(
                 mode="cloudflare",

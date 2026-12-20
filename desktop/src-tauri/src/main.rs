@@ -29,23 +29,8 @@ fn looks_like_antimateri_root(path: &Path) -> bool {
 fn resolve_project_root() -> PathBuf {
     if let Ok(env_home) = std::env::var("ANTIMATERI_HOME") {
         let p = PathBuf::from(env_home);
-        if p.is_dir() {
-            return p;
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let app_support = PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("Antimateri");
-        if looks_like_antimateri_root(&app_support) {
-            return app_support;
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        if looks_like_antimateri_root(&cwd) {
-            return cwd;
-        }
+        let _ = fs::create_dir_all(&p);
+        return p;
     }
     #[cfg(debug_assertions)]
     {
@@ -56,6 +41,19 @@ fn resolve_project_root() -> PathBuf {
             if looks_like_antimateri_root(root) {
                 return root.to_path_buf();
             }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let app_support = PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Antimateri");
+        let _ = fs::create_dir_all(&app_support);
+        return app_support;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if looks_like_antimateri_root(&cwd) {
+            return cwd;
         }
     }
     PathBuf::from(".")
@@ -79,14 +77,32 @@ fn ensure_backend_running(project_root: &Path) {
         .open(logs_dir.join("app.log"))
         .ok();
 
-    let python_bin = project_root.join(".venv").join("bin").join("python");
-    let mut cmd = if python_bin.exists() {
-        let mut c = Command::new(python_bin);
-        c.args(["-m", "antimateri.cli", "--mode", "cloudflare"]);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let sidecar_backend = exe_dir.as_ref().map(|d| d.join("antimateri-backend"));
+    let sidecar_cloudflared = exe_dir.as_ref().map(|d| d.join("cloudflared"));
+
+    let mut cmd = if let Some(bin) = sidecar_backend.filter(|p| p.is_file()) {
+        let mut c = Command::new(bin);
+        c.args(["--mode", "cloudflare"])
+            .env("ANTIMATERI_HOME", project_root);
+        if let Some(cf) = sidecar_cloudflared.filter(|p| p.is_file()) {
+            c.env("ANTIMATERI_CLOUDFLARED", cf);
+        }
         c
     } else {
-        let mut c = Command::new("uv");
-        c.args(["run", "python", "-m", "antimateri.cli", "--mode", "cloudflare"]);
+        let python_bin = project_root.join(".venv").join("bin").join("python");
+        let mut c = if python_bin.exists() {
+            let mut inner = Command::new(python_bin);
+            inner.args(["-m", "antimateri.cli", "--mode", "cloudflare"]);
+            inner
+        } else {
+            let mut inner = Command::new("uv");
+            inner.args(["run", "python", "-m", "antimateri.cli", "--mode", "cloudflare"]);
+            inner
+        };
+        c.env("ANTIMATERI_HOME", project_root);
         c
     };
 
@@ -111,7 +127,7 @@ fn ensure_backend_running(project_root: &Path) {
 
     let _ = cmd.spawn();
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if is_port_open(8768) {
             break;

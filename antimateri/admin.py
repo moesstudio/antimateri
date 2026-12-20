@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -71,6 +72,14 @@ def create_admin_app(
     """Create the Local Admin Dashboard FastAPI app."""
     app = FastAPI(title="Antimateri Local Admin", version=__version__)
     web_dir = base_dir / "web"
+    if not web_dir.is_dir() and getattr(sys, "frozen", False):
+        meipass = Path(getattr(sys, "_MEIPASS", ""))
+        if (meipass / "web").is_dir():
+            web_dir = meipass / "web"
+    if not web_dir.is_dir():
+        pkg_web = Path(__file__).resolve().parent.parent / "web"
+        if pkg_web.is_dir():
+            web_dir = pkg_web
     task_scheduler = scheduler or TaskScheduler(ctx, base_dir)
     bridges = bridge_manager or BridgeManager(base_dir)
     skill_manager = SkillManager(

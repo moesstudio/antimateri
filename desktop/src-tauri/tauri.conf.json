@@ -16,6 +16,10 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],
+    "externalBin": [
+      "binaries/antimateri-backend",
+      "binaries/cloudflared"
+    ],
     "icon": [
       "icons/icon.icns",
       "icons/icon.png"

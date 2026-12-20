@@ -16,4 +16,6 @@ logs/
 *.egg-info/
 dist/
 build/
+*.spec
 desktop/src-tauri/target/
+desktop/src-tauri/binaries/
