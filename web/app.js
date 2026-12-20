@@ -52,6 +52,16 @@ function renderStatus(data) {
   document.getElementById("auth-mode-label").textContent = `Auth: ${data.auth_mode} | Scope: ${data.access_scope}`;
   document.getElementById("tunnel-mode").textContent = `${data.tunnel.mode} (${data.tunnel.active ? "active" : "local"})`;
   document.getElementById("tunnel-message").textContent = data.tunnel.message;
+  const actionBtn = document.getElementById("tunnel-action-btn");
+  if (actionBtn) {
+    if (data.tunnel.action_url) {
+      actionBtn.href = data.tunnel.action_url;
+      actionBtn.classList.remove("hidden");
+    } else {
+      actionBtn.href = "#";
+      actionBtn.classList.add("hidden");
+    }
+  }
   document.getElementById("host-name").textContent = data.system.hostname || "Mac";
   const mac = data.system.macos ? `${data.system.macos.ProductName || "macOS"} ${data.system.macos.ProductVersion || ""}` : data.system.os;
   document.getElementById("os-info").textContent = `${mac} (${data.system.architecture || ""})`;

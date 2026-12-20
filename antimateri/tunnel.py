@@ -20,6 +20,7 @@ class TunnelStatus:
     active: bool
     url: str
     message: str
+    action_url: str | None = None
 
 
 class TunnelManager:
@@ -69,7 +70,10 @@ class TunnelManager:
         return self.status
 
     def _start_tailscale(self, expose: str, local_url: str) -> TunnelStatus:
-        binary = shutil.which("tailscale")
+        mac_app_bin = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+        binary = shutil.which("tailscale") or (
+            str(mac_app_bin) if mac_app_bin.is_file() else None
+        )
         if not binary:
             self.status = TunnelStatus(
                 mode="tailscale",
@@ -81,13 +85,38 @@ class TunnelManager:
             return self.status
 
         subcmd = "funnel" if expose == "funnel" else "serve"
-        res = subprocess.run(
-            [binary, subcmd, "--bg", str(self.mcp_port)],
-            text=True,
-            capture_output=True,
-            timeout=15,
-            check=False,
-        )
+        try:
+            res = subprocess.run(
+                [binary, subcmd, "--bg", str(self.mcp_port)],
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            out_parts = []
+            for chunk in (exc.stdout, exc.stderr):
+                if isinstance(chunk, bytes):
+                    out_parts.append(chunk.decode("utf-8", errors="replace"))
+                elif isinstance(chunk, str):
+                    out_parts.append(chunk)
+            combined = "\n".join(out_parts)
+            url_match = re.search(r"https://login\.tailscale\.com/\S+", combined)
+            action_url = url_match.group(0) if url_match else None
+            if action_url:
+                msg = "Tailscale Funnel needs one-time approval."
+            else:
+                msg = f"Tailscale {subcmd} timed out waiting for approval. Run `tailscale {subcmd} --bg {self.mcp_port}` in Terminal once."
+            self.status = TunnelStatus(
+                mode="tailscale",
+                active=False,
+                url=local_url,
+                message=msg,
+                action_url=action_url,
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
         if res.returncode != 0:
             err = (res.stderr or res.stdout).strip() or f"tailscale {subcmd} failed."
             self.status = TunnelStatus(

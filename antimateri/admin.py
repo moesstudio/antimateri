@@ -119,6 +119,7 @@ def create_admin_app(
                 "active": ts.active,
                 "url": ts.url,
                 "message": ts.message,
+                "action_url": ts.action_url,
             },
             "system": platform_mac.get_system_info(),
             "pending_approvals_count": len(ctx.approval_queue.list_pending()),
@@ -137,6 +138,7 @@ def create_admin_app(
                 "active": status.active,
                 "url": status.url,
                 "message": status.message,
+                "action_url": status.action_url,
             },
         }
 

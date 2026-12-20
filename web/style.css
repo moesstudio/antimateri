@@ -279,6 +279,9 @@ textarea {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
   background: var(--surface-raised);
   color: var(--text);
   border: 1px solid var(--border);
