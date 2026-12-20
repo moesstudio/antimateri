@@ -60,6 +60,10 @@ class SkillSaveRequest(BaseModel):
     content: str
 
 
+class OpenUrlRequest(BaseModel):
+    url: str
+
+
 def create_admin_app(
     ctx: RuntimeContext,
     admin_token: str,
@@ -291,11 +295,22 @@ def create_admin_app(
         except SecurityError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    @app.post("/api/open-url", dependencies=[Depends(require_admin)])
+    async def api_open_url(payload: OpenUrlRequest) -> dict[str, Any]:
+        target = payload.url.strip()
+        if not target.startswith("https://"):
+            raise HTTPException(status_code=400, detail="Only https:// URLs are allowed.")
+        platform_mac.open_app(target)
+        return {"ok": True}
+
     if web_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
 
         @app.get("/")
         async def index() -> FileResponse:
-            return FileResponse(str(web_dir / "index.html"))
+            return FileResponse(
+                str(web_dir / "index.html"),
+                headers={"Cache-Control": "no-store"},
+            )
 
     return app

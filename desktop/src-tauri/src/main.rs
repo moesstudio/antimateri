@@ -14,8 +14,8 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, Window
 
 const TOOLBAR_HEIGHT: f64 = 44.0;
 const CONTROL_WIDTH: f64 = 440.0;
-const DEFAULT_WIDTH: f64 = 1440.0;
-const DEFAULT_HEIGHT: f64 = 900.0;
+const DEFAULT_WIDTH: f64 = 1280.0;
+const DEFAULT_HEIGHT: f64 = 780.0;
 
 struct AppState {
     panel_visible: Mutex<bool>,
@@ -296,6 +296,12 @@ fn main() {
                 LogicalPosition::new(DEFAULT_WIDTH - CONTROL_WIDTH, TOOLBAR_HEIGHT),
                 LogicalSize::new(CONTROL_WIDTH, DEFAULT_HEIGHT - TOOLBAR_HEIGHT),
             )?;
+
+            if let Ok(size) = window.inner_size() {
+                let scale = window.scale_factor().unwrap_or(1.0);
+                let logical = size.to_logical::<f64>(scale);
+                layout_webviews(app.handle(), logical.width, logical.height, true);
+            }
 
             let handle = app.handle().clone();
             window.on_window_event(move |event| {

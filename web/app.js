@@ -55,10 +55,10 @@ function renderStatus(data) {
   const actionBtn = document.getElementById("tunnel-action-btn");
   if (actionBtn) {
     if (data.tunnel.action_url) {
-      actionBtn.href = data.tunnel.action_url;
+      actionBtn.dataset.url = data.tunnel.action_url;
       actionBtn.classList.remove("hidden");
     } else {
-      actionBtn.href = "#";
+      actionBtn.dataset.url = "";
       actionBtn.classList.add("hidden");
     }
   }
@@ -381,6 +381,16 @@ document.getElementById("logout-btn")?.addEventListener("click", () => {
 
 document.getElementById("refresh-btn").addEventListener("click", () => {
   loadAll().catch(() => {});
+});
+
+document.getElementById("tunnel-action-btn")?.addEventListener("click", async (e) => {
+  const url = e.currentTarget.dataset.url || "";
+  if (!url) return;
+  document.getElementById("tunnel-message").textContent = "Opening Tailscale approval in your browser...";
+  await api("/api/open-url", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
 });
 
 document.getElementById("autostart-btn").addEventListener("click", async () => {
