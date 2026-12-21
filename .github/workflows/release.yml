@@ -30,6 +30,11 @@ jobs:
             cf_asset: cloudflared-windows-amd64.exe
             bundles: msi,nsis
             ext: ".exe"
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            cf_asset: cloudflared-windows-amd64.exe
+            bundles: msi,nsis
+            ext: ".exe"
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             cf_asset: cloudflared-linux-amd64
