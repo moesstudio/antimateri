@@ -20,7 +20,7 @@ jobs:
             cf_asset: cloudflared-darwin-arm64.tgz
             bundles: app,dmg
             ext: ""
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             cf_asset: cloudflared-darwin-amd64.tgz
             bundles: app,dmg
