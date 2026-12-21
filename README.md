@@ -44,16 +44,30 @@ uv run playwright install chromium
 
 Open `http://127.0.0.1:8768` using the token in `admin-token.txt`, or connect Gemini Web to the URL saved in `public-url.txt` using the OAuth secret in `secret-token.txt`.
 
-## Building the Tauri v2 Desktop App (macOS)
+## Supported Platforms (Standalone Installers)
 
-Prerequisites: Rust (`cargo`) and Node.js (`npx`).
+Every GitHub Release tag (`v*`) automatically builds standalone Tauri v2 installers with bundled Python backend (`PyInstaller`) and `cloudflared` sidecar via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+| OS | Architecture | Installers |
+| :--- | :--- | :--- |
+| **macOS** | ARM64 (Apple Silicon) | `.dmg`, `.app` |
+| **macOS** | x86_64 (Intel) | `.dmg`, `.app` |
+| **Windows** | x86_64 | `.msi`, `.exe` (NSIS) |
+| **Linux** | x86_64 | `.AppImage`, `.deb` |
+| **Linux** | ARM64 | `.AppImage`, `.deb` |
+
+To publish a new multi-platform release:
 
 ```bash
-cd desktop
-npx @tauri-apps/cli@2 build --bundles app,dmg
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-Set `ANTIMATERI_HOME=/path/to/Antimateri` (or place the backend in `~/Library/Application Support/Antimateri`) when running the packaged `.app`.
+## Building Locally (macOS Standalone)
+
+```bash
+./packaging/build_standalone.sh
+```
 
 ## Running Tests
 

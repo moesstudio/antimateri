@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from antimateri import platform_mac
 from antimateri.security import CommandGuard, SecurityError
 from antimateri.tools import RuntimeContext, execute_with_guardrails
 
@@ -32,10 +33,9 @@ async def run_shell_impl(
         fallback = ctx.config.allowed_paths[0] if ctx.config.allowed_paths else "~"
         work_dir = ctx.path_guard().resolve(fallback, write=False)
 
+    shell_cmd = platform_mac.get_shell_command(command)
     proc = await asyncio.create_subprocess_exec(
-        "/bin/zsh",
-        "-c",
-        command,
+        *shell_cmd,
         cwd=str(work_dir),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

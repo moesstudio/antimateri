@@ -161,13 +161,15 @@ class TunnelManager:
         env_bin = os.environ.get("ANTIMATERI_CLOUDFLARED")
         if env_bin and Path(env_bin).is_file():
             return env_bin
-        sidecar_bin = Path(sys.executable).resolve().parent / "cloudflared"
+        bin_name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
+        sidecar_bin = Path(sys.executable).resolve().parent / bin_name
         if sidecar_bin.is_file():
             return str(sidecar_bin)
         which_bin = shutil.which("cloudflared")
         if which_bin:
             return which_bin
-        venv_bin = self.base_dir / ".venv" / "bin" / "cloudflared"
+        scripts_dir = "Scripts" if os.name == "nt" else "bin"
+        venv_bin = self.base_dir / ".venv" / scripts_dir / bin_name
         if venv_bin.is_file():
             return str(venv_bin)
         return None

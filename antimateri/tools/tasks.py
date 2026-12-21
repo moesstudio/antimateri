@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from antimateri import platform_mac
 from antimateri.security import CommandGuard, SecurityError
 from antimateri.tools import RuntimeContext, execute_with_guardrails
 
@@ -66,7 +67,7 @@ class BackgroundTaskManager:
         fh = log_path.open("a", encoding="utf-8")
 
         proc = subprocess.Popen(
-            ["/bin/zsh", "-c", command],
+            platform_mac.get_shell_command(command),
             cwd=str(work_dir),
             stdout=fh,
             stderr=subprocess.STDOUT,

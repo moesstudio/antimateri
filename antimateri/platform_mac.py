@@ -1,4 +1,4 @@
-"""macOS-native platform adapter with clean interface for future OS adapters."""
+"""Cross-platform OS adapter (macOS, Windows, Linux) keeping module name for compatibility."""
 
 from __future__ import annotations
 
@@ -7,14 +7,31 @@ import platform
 import plistlib
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 LAUNCH_AGENT_LABEL = "com.antimateri.agent"
 LAUNCH_AGENT_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCH_AGENT_LABEL}.plist"
+LINUX_AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "antimateri.desktop"
 
 
-def _run_cmd(args: list[str], input_text: str | None = None, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+def _windows_autostart_path() -> Path:
+    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return (
+        Path(appdata)
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Startup"
+        / "Antimateri.bat"
+    )
+
+
+def _run_cmd(
+    args: list[str], input_text: str | None = None, timeout: int = 10
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args,
         input=input_text,
@@ -25,17 +42,31 @@ def _run_cmd(args: list[str], input_text: str | None = None, timeout: int = 10) 
     )
 
 
+def get_shell_command(command: str) -> list[str]:
+    """Return the native OS shell invocation list for executing a command string."""
+    system = platform.system()
+    if system == "Windows":
+        ps = shutil.which("powershell") or "powershell"
+        return [ps, "-NoProfile", "-Command", command]
+    if system == "Darwin" and Path("/bin/zsh").exists():
+        return ["/bin/zsh", "-c", command]
+    if Path("/bin/bash").exists():
+        return ["/bin/bash", "-c", command]
+    return ["/bin/sh", "-c", command]
+
+
 def get_system_info() -> dict[str, Any]:
-    """Return macOS host, OS version, architecture, CPU/memory summary, and uptime."""
+    """Return host, OS version, architecture, CPU/memory summary, and uptime."""
+    system = platform.system()
     info: dict[str, Any] = {
-        "os": platform.system(),
+        "os": system,
         "hostname": platform.node(),
         "architecture": platform.machine(),
         "python_version": platform.python_version(),
         "cpu_count": os.cpu_count(),
     }
 
-    if platform.system() == "Darwin":
+    if system == "Darwin":
         if shutil.which("sw_vers"):
             res = _run_cmd(["sw_vers"])
             if res.returncode == 0:
@@ -49,62 +80,140 @@ def get_system_info() -> dict[str, Any]:
         if shutil.which("sysctl"):
             mem = _run_cmd(["sysctl", "-n", "hw.memsize"])
             if mem.returncode == 0 and mem.stdout.strip().isdigit():
-                bytes_val = int(mem.stdout.strip())
-                info["memory_gb"] = round(bytes_val / (1024**3), 2)
+                info["memory_gb"] = round(int(mem.stdout.strip()) / (1024**3), 2)
 
         if shutil.which("uptime"):
             up = _run_cmd(["uptime"])
             if up.returncode == 0:
                 info["uptime"] = up.stdout.strip()
+    elif system == "Linux":
+        info["platform"] = platform.platform()
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        info["memory_gb"] = round(int(parts[1]) / (1024**2), 2)
+                    break
+        if shutil.which("uptime"):
+            up = _run_cmd(["uptime"])
+            if up.returncode == 0:
+                info["uptime"] = up.stdout.strip()
+    elif system == "Windows":
+        info["platform"] = platform.platform()
+        info["windows_version"] = platform.version()
 
     return info
 
 
 def clipboard_get() -> str:
-    """Read current macOS clipboard text using pbpaste."""
-    if not shutil.which("pbpaste"):
-        raise RuntimeError("pbpaste is not available on this system.")
-    res = _run_cmd(["pbpaste"])
+    """Read current OS clipboard text."""
+    system = platform.system()
+    if system == "Darwin":
+        if not shutil.which("pbpaste"):
+            raise RuntimeError("pbpaste is not available on this system.")
+        res = _run_cmd(["pbpaste"])
+    elif system == "Windows":
+        ps = shutil.which("powershell") or "powershell"
+        res = _run_cmd([ps, "-NoProfile", "-Command", "Get-Clipboard"])
+    else:
+        if shutil.which("wl-paste"):
+            res = _run_cmd(["wl-paste", "--no-newline"])
+        elif shutil.which("xclip"):
+            res = _run_cmd(["xclip", "-selection", "clipboard", "-o"])
+        elif shutil.which("xsel"):
+            res = _run_cmd(["xsel", "--clipboard", "--output"])
+        else:
+            raise RuntimeError("No clipboard utility found (install wl-clipboard, xclip, or xsel).")
     if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or "pbpaste failed.")
+        raise RuntimeError(res.stderr.strip() or "Clipboard read failed.")
     return res.stdout
 
 
 def clipboard_set(text: str) -> None:
-    """Write text to macOS clipboard using pbcopy."""
-    if not shutil.which("pbcopy"):
-        raise RuntimeError("pbcopy is not available on this system.")
-    res = _run_cmd(["pbcopy"], input_text=text)
+    """Write text to OS clipboard."""
+    system = platform.system()
+    if system == "Darwin":
+        if not shutil.which("pbcopy"):
+            raise RuntimeError("pbcopy is not available on this system.")
+        res = _run_cmd(["pbcopy"], input_text=text)
+    elif system == "Windows":
+        clip = shutil.which("clip") or "clip"
+        res = _run_cmd([clip], input_text=text)
+    else:
+        if shutil.which("wl-copy"):
+            res = _run_cmd(["wl-copy"], input_text=text)
+        elif shutil.which("xclip"):
+            res = _run_cmd(["xclip", "-selection", "clipboard"], input_text=text)
+        elif shutil.which("xsel"):
+            res = _run_cmd(["xsel", "--clipboard", "--input"], input_text=text)
+        else:
+            raise RuntimeError("No clipboard utility found (install wl-clipboard, xclip, or xsel).")
     if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or "pbcopy failed.")
+        raise RuntimeError(res.stderr.strip() or "Clipboard write failed.")
 
 
 def open_app(target: str) -> str:
-    """Open an application by name, file path, or URL using macOS `open`."""
+    """Open an application, file path, or URL using the native OS launcher."""
     if not target.strip():
         raise ValueError("Target application, path, or URL cannot be empty.")
-    if not shutil.which("open"):
-        raise RuntimeError("macOS `open` command is not available on this system.")
+    system = platform.system()
+    expanded = os.path.expanduser(target)
 
-    if target.startswith(("http://", "https://")) or os.path.exists(os.path.expanduser(target)):
-        cmd = ["open", os.path.expanduser(target)]
+    if system == "Darwin":
+        if not shutil.which("open"):
+            raise RuntimeError("macOS `open` command is not available on this system.")
+        if target.startswith(("http://", "https://")) or os.path.exists(expanded):
+            cmd = ["open", expanded]
+        else:
+            cmd = ["open", "-a", target]
+        res = _run_cmd(cmd)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"Failed to open '{target}'.")
+    elif system == "Windows":
+        os.startfile(expanded)  # type: ignore[attr-defined]
     else:
-        cmd = ["open", "-a", target]
+        if not shutil.which("xdg-open"):
+            raise RuntimeError("xdg-open is not available on this system.")
+        res = _run_cmd(["xdg-open", expanded])
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"Failed to open '{target}'.")
 
-    res = _run_cmd(cmd)
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or f"Failed to open '{target}'.")
     return f"Opened: {target}"
 
 
 def get_autostart_status(plist_path: Path | None = None) -> dict[str, Any]:
-    """Return whether the macOS LaunchAgent plist is installed."""
-    target = plist_path or LAUNCH_AGENT_PATH
+    """Return whether OS login autostart is enabled."""
+    if plist_path is not None:
+        return {
+            "enabled": plist_path.exists(),
+            "label": LAUNCH_AGENT_LABEL,
+            "plist_path": str(plist_path),
+        }
+
+    system = platform.system()
+    if system == "Darwin":
+        target = LAUNCH_AGENT_PATH
+    elif system == "Windows":
+        target = _windows_autostart_path()
+    else:
+        target = LINUX_AUTOSTART_PATH
+
     return {
         "enabled": target.exists(),
         "label": LAUNCH_AGENT_LABEL,
         "plist_path": str(target),
     }
+
+
+def _backend_program_args(base_dir: Path, mode: str) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--mode", mode]
+    exe = base_dir / ".venv" / ("Scripts" if platform.system() == "Windows" else "bin") / (
+        "python.exe" if platform.system() == "Windows" else "python"
+    )
+    return [str(exe), "-m", "antimateri.cli", "--mode", mode]
 
 
 def set_autostart(
@@ -113,36 +222,69 @@ def set_autostart(
     mode: str = "cloudflare",
     plist_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Install or remove the macOS LaunchAgent plist for login autostart."""
-    target = plist_path or LAUNCH_AGENT_PATH
-    is_real = plist_path is None or plist_path == LAUNCH_AGENT_PATH
+    """Install or remove login autostart entry on macOS, Linux, or Windows."""
+    system = platform.system()
+    use_plist = plist_path is not None or system == "Darwin"
 
+    if use_plist:
+        target = plist_path or LAUNCH_AGENT_PATH
+        is_real = plist_path is None or plist_path == LAUNCH_AGENT_PATH
+        if enabled:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            logs_dir = base_dir / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            plist_data = {
+                "Label": LAUNCH_AGENT_LABEL,
+                "ProgramArguments": _backend_program_args(base_dir, mode),
+                "WorkingDirectory": str(base_dir),
+                "EnvironmentVariables": {
+                    "ANTIMATERI_HOME": str(base_dir),
+                    "PATH": f"{base_dir / '.venv' / 'bin'}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                },
+                "RunAtLoad": True,
+                "KeepAlive": False,
+                "StandardOutPath": str(logs_dir / "launchd.out.log"),
+                "StandardErrorPath": str(logs_dir / "launchd.err.log"),
+            }
+            with target.open("wb") as fh:
+                plistlib.dump(plist_data, fh)
+            if is_real and shutil.which("launchctl"):
+                _run_cmd(["launchctl", "unload", str(target)])
+                _run_cmd(["launchctl", "load", str(target)])
+        else:
+            if is_real and target.exists() and shutil.which("launchctl"):
+                _run_cmd(["launchctl", "unload", str(target)])
+            if target.exists():
+                target.unlink()
+        return get_autostart_status(plist_path=target)
+
+    if system == "Windows":
+        target = _windows_autostart_path()
+        if enabled:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            args_str = " ".join(f'"{a}"' for a in _backend_program_args(base_dir, mode))
+            target.write_text(
+                f'@echo off\r\nset ANTIMATERI_HOME={base_dir}\r\nstart "" /B {args_str}\r\n',
+                encoding="utf-8",
+            )
+        elif target.exists():
+            target.unlink()
+        return get_autostart_status()
+
+    # Linux XDG autostart
+    target = LINUX_AUTOSTART_PATH
     if enabled:
         target.parent.mkdir(parents=True, exist_ok=True)
-        logs_dir = base_dir / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        python_bin = base_dir / ".venv" / "bin" / "python"
-        plist_data = {
-            "Label": LAUNCH_AGENT_LABEL,
-            "ProgramArguments": [str(python_bin), "-m", "antimateri.cli", "--mode", mode],
-            "WorkingDirectory": str(base_dir),
-            "EnvironmentVariables": {
-                "PATH": f"{base_dir / '.venv' / 'bin'}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-            },
-            "RunAtLoad": True,
-            "KeepAlive": False,
-            "StandardOutPath": str(logs_dir / "launchd.out.log"),
-            "StandardErrorPath": str(logs_dir / "launchd.err.log"),
-        }
-        with target.open("wb") as fh:
-            plistlib.dump(plist_data, fh)
-        if is_real and shutil.which("launchctl"):
-            _run_cmd(["launchctl", "unload", str(target)])
-            _run_cmd(["launchctl", "load", str(target)])
-    else:
-        if is_real and target.exists() and shutil.which("launchctl"):
-            _run_cmd(["launchctl", "unload", str(target)])
-        if target.exists():
-            target.unlink()
-
-    return get_autostart_status(plist_path=target)
+        args_str = " ".join(f'"{a}"' for a in _backend_program_args(base_dir, mode))
+        target.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Antimateri\n"
+            f"Exec=env ANTIMATERI_HOME={base_dir} {args_str}\n"
+            "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n",
+            encoding="utf-8",
+        )
+    elif target.exists():
+        target.unlink()
+    return get_autostart_status()

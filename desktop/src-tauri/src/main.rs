@@ -43,6 +43,7 @@ fn resolve_project_root() -> PathBuf {
             }
         }
     }
+    #[cfg(target_os = "macos")]
     if let Ok(home) = std::env::var("HOME") {
         let app_support = PathBuf::from(home)
             .join("Library")
@@ -50,6 +51,21 @@ fn resolve_project_root() -> PathBuf {
             .join("Antimateri");
         let _ = fs::create_dir_all(&app_support);
         return app_support;
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let data_dir = PathBuf::from(appdata).join("Antimateri");
+        let _ = fs::create_dir_all(&data_dir);
+        return data_dir;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(home) = std::env::var("HOME") {
+        let data_dir = PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("antimateri");
+        let _ = fs::create_dir_all(&data_dir);
+        return data_dir;
     }
     if let Ok(cwd) = std::env::current_dir() {
         if looks_like_antimateri_root(&cwd) {
@@ -77,11 +93,16 @@ fn ensure_backend_running(project_root: &Path) {
         .open(logs_dir.join("app.log"))
         .ok();
 
+    #[cfg(target_os = "windows")]
+    let (backend_name, cf_name) = ("antimateri-backend.exe", "cloudflared.exe");
+    #[cfg(not(target_os = "windows"))]
+    let (backend_name, cf_name) = ("antimateri-backend", "cloudflared");
+
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let sidecar_backend = exe_dir.as_ref().map(|d| d.join("antimateri-backend"));
-    let sidecar_cloudflared = exe_dir.as_ref().map(|d| d.join("cloudflared"));
+    let sidecar_backend = exe_dir.as_ref().map(|d| d.join(backend_name));
+    let sidecar_cloudflared = exe_dir.as_ref().map(|d| d.join(cf_name));
 
     let mut cmd = if let Some(bin) = sidecar_backend.filter(|p| p.is_file()) {
         let mut c = Command::new(bin);
@@ -92,7 +113,11 @@ fn ensure_backend_running(project_root: &Path) {
         }
         c
     } else {
+        #[cfg(target_os = "windows")]
+        let python_bin = project_root.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(not(target_os = "windows"))]
         let python_bin = project_root.join(".venv").join("bin").join("python");
+
         let mut c = if python_bin.exists() {
             let mut inner = Command::new(python_bin);
             inner.args(["-m", "antimateri.cli", "--mode", "cloudflare"]);
@@ -106,15 +131,15 @@ fn ensure_backend_running(project_root: &Path) {
         c
     };
 
-    cmd.current_dir(project_root)
-        .env(
-            "PATH",
-            format!(
-                "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                project_root.join(".venv/bin").display()
-            ),
-        )
-        .stdin(Stdio::null());
+    cmd.current_dir(project_root).stdin(Stdio::null());
+    #[cfg(not(target_os = "windows"))]
+    cmd.env(
+        "PATH",
+        format!(
+            "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            project_root.join(".venv/bin").display()
+        ),
+    );
 
     if let Some(f) = log_file {
         if let Ok(f_err) = f.try_clone() {
@@ -143,18 +168,38 @@ fn read_trimmed(path: &Path) -> String {
 }
 
 fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
     let mut child = Command::new("pbcopy")
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn pbcopy: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let mut child = Command::new("clip")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn clip: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    let mut child = Command::new("wl-copy")
+        .stdin(Stdio::piped())
+        .spawn()
+        .or_else(|_| {
+            Command::new("xclip")
+                .args(["-selection", "clipboard"])
+                .stdin(Stdio::piped())
+                .spawn()
+        })
+        .map_err(|e| format!("No clipboard tool (wl-copy/xclip) found: {e}"))?;
+
     if let Some(stdin) = child.stdin.as_mut() {
         stdin
             .write_all(text.as_bytes())
-            .map_err(|e| format!("Failed to write pbcopy: {e}"))?;
+            .map_err(|e| format!("Failed to write clipboard: {e}"))?;
     }
     child
         .wait()
-        .map_err(|e| format!("pbcopy wait failed: {e}"))?;
+        .map_err(|e| format!("Clipboard wait failed: {e}"))?;
     Ok(())
 }
 
