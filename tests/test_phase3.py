@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
 import time
 from pathlib import Path
@@ -54,12 +55,21 @@ def test_background_task_manager_lifecycle(tmp_path: Path) -> None:
     with pytest.raises(SecurityError):
         mgr.start_task("rm -rf /", cwd=str(tmp_path))
 
-    started = mgr.start_task("echo bg_hello && sleep 2", cwd=str(tmp_path))
+    cmd = (
+        "echo bg_hello; Start-Sleep -Seconds 2"
+        if os.name == "nt"
+        else "echo bg_hello && sleep 2"
+    )
+    started = mgr.start_task(cmd, cwd=str(tmp_path))
     tid = started["id"]
     assert len(mgr.list_tasks()) == 1
 
-    time.sleep(0.2)
-    log_data = mgr.read_task_log(tid, tail_lines=20)
+    log_data = {"output": ""}
+    for _ in range(25):
+        log_data = mgr.read_task_log(tid, tail_lines=20)
+        if "bg_hello" in log_data["output"]:
+            break
+        time.sleep(0.2)
     assert "bg_hello" in log_data["output"]
 
     stopped = mgr.stop_task(tid)
