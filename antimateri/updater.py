@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -102,6 +103,35 @@ def verify_sha256(file_path: Path, expected_digest: str | None) -> bool:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest().lower() == cleaned
+
+
+def _finalize_download(
+    part_path: Path, dest_path: Path, retries: int = 10, base_delay: float = 0.25
+) -> Path:
+    """Move temp download into final path, retrying past Windows Defender scan locks."""
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            part_path.replace(dest_path)
+            return dest_path
+        except (PermissionError, OSError) as exc:
+            last_exc = exc
+            time.sleep(min(base_delay * (attempt + 1), 1.5))
+
+    fallback = dest_path.with_name(f"{dest_path.stem}-{int(time.time())}{dest_path.suffix}")
+    try:
+        part_path.replace(fallback)
+        return fallback
+    except (PermissionError, OSError):
+        try:
+            shutil.copy2(part_path, fallback)
+        except Exception as exc:
+            raise last_exc or exc
+        try:
+            part_path.unlink()
+        except OSError:
+            pass
+        return fallback
 
 
 class UpdateManager:
@@ -264,7 +294,7 @@ class UpdateManager:
         updates_dir.mkdir(parents=True, exist_ok=True)
         safe_name = Path(asset_name).name
         dest_path = updates_dir / safe_name
-        part_path = updates_dir / f"{safe_name}.part"
+        part_path = updates_dir / f".download-{int(time.time() * 1000)}.tmp"
 
         req = urllib.request.Request(
             download_url,
@@ -288,7 +318,7 @@ class UpdateManager:
                         progress_percent=min(pct, 99),
                         message=f"Downloading {safe_name} ({min(pct, 99)}%)...",
                     )
-            part_path.replace(dest_path)
+            dest_path = _finalize_download(part_path, dest_path)
         except Exception as exc:
             try:
                 if part_path.exists():
@@ -336,6 +366,12 @@ class UpdateManager:
                 )
             else:
                 os.startfile(str(installer_path))  # type: ignore[attr-defined]
+            if getattr(sys, "frozen", False):
+                def _release_backend_lock() -> None:
+                    time.sleep(2.5)
+                    os._exit(0)
+
+                threading.Thread(target=_release_backend_lock, daemon=True).start()
             return "Installer launched. Follow the prompt to finish updating Antimateri."
 
         if system == "Darwin":

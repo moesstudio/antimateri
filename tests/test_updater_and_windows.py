@@ -19,6 +19,7 @@ from antimateri.tools import RuntimeContext, gui_mac
 from antimateri.tunnel import TunnelManager
 from antimateri.updater import (
     UpdateManager,
+    _finalize_download,
     is_newer_version,
     parse_version,
     select_release_asset,
@@ -214,3 +215,51 @@ def test_gui_windows_dispatch_mocked(tmp_path: Path) -> None:
         msg = gui_mac.focus_app_impl(ctx, "Notepad")
     assert "Notepad" in msg
     assert mock_focus.call_args.kwargs["env"]["ANTIMATERI_TARGET_APP"] == "Notepad"
+
+
+def test_finalize_download_retries_permission_error(tmp_path: Path) -> None:
+    part = tmp_path / ".download-1.tmp"
+    dest = tmp_path / "Antimateri_0.1.4_x64-setup.exe"
+    part.write_bytes(b"ok")
+
+    real_replace = Path.replace
+    attempts = {"n": 0}
+
+    def flaky_replace(self: Path, target: Path) -> Path:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(self, target)
+
+    with (
+        patch.object(Path, "replace", flaky_replace),
+        patch("antimateri.updater.time.sleep"),
+    ):
+        result = _finalize_download(part, dest, retries=5, base_delay=0.01)
+
+    assert result == dest
+    assert dest.read_bytes() == b"ok"
+    assert attempts["n"] == 3
+
+
+def test_finalize_download_falls_back_to_unique_filename(tmp_path: Path) -> None:
+    part = tmp_path / ".download-2.tmp"
+    dest = tmp_path / "Antimateri_0.1.4_x64-setup.exe"
+    part.write_bytes(b"fallback-data")
+
+    real_replace = Path.replace
+
+    def locked_dest_replace(self: Path, target: Path) -> Path:
+        if target == dest:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(self, target)
+
+    with (
+        patch.object(Path, "replace", locked_dest_replace),
+        patch("antimateri.updater.time.sleep"),
+    ):
+        result = _finalize_download(part, dest, retries=3, base_delay=0.01)
+
+    assert result != dest
+    assert result.suffix == ".exe"
+    assert result.read_bytes() == b"fallback-data"
