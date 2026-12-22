@@ -151,6 +151,30 @@ textarea:focus-visible {
   transition: width 180ms ease;
 }
 
+.tunnel-details {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.tunnel-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.tunnel-form-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.tunnel-hint {
+  margin: 0 0 8px;
+}
+
 .quick-steps {
   display: flex;
   flex-direction: column;

@@ -55,8 +55,12 @@ class AuthConfig(BaseModel):
 
 
 class TunnelConfig(BaseModel):
-    mode: Literal["none", "tailscale", "cloudflare"] = "none"
+    mode: Literal["none", "tailscale", "cloudflare", "cloudflare_named", "ngrok"] = "none"
     expose: Literal["funnel", "private"] = "funnel"
+    cloudflare_token: str = ""
+    cloudflare_hostname: str = ""
+    ngrok_authtoken: str = ""
+    ngrok_domain: str = ""
 
 
 class AppConfig(BaseModel):

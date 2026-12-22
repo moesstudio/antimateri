@@ -11,10 +11,37 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 from antimateri import platform_mac
+
+
+def _normalize_hostname(raw: str) -> str:
+    value = raw.strip().lower()
+    if value.startswith("https://"):
+        value = value[8:]
+    elif value.startswith("http://"):
+        value = value[7:]
+    value = value.split("/", 1)[0].split("?", 1)[0].strip()
+    if value.startswith("["):
+        return value.split("]", 1)[0] + "]"
+    return value.rsplit(":", 1)[0].strip(".")
+
+
+def _check_public_health(url: str, timeout: float = 6.0) -> tuple[bool, str]:
+    target = f"{url.rstrip('/')}/health"
+    req = urllib.request.Request(target, headers={"User-Agent": "Antimateri-HealthCheck"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if 200 <= status < 400:
+                return True, f"HTTP {status}"
+            return False, f"HTTP {status}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, str(exc)
 
 
 @dataclass
@@ -44,7 +71,17 @@ class TunnelManager:
     def _write_public_url(self, url: str) -> None:
         (self.base_dir / "public-url.txt").write_text(url + "\n", encoding="utf-8")
 
-    def start(self, mode: str = "none", expose: str = "funnel") -> TunnelStatus:
+    def start(
+        self,
+        mode: str = "none",
+        expose: str = "funnel",
+        *,
+        cloudflare_token: str = "",
+        cloudflare_hostname: str = "",
+        ngrok_authtoken: str = "",
+        ngrok_domain: str = "",
+        verify_public: bool = False,
+    ) -> TunnelStatus:
         self.stop()
         local_url = f"http://127.0.0.1:{self.mcp_port}"
 
@@ -59,10 +96,26 @@ class TunnelManager:
             return self.status
 
         if mode == "tailscale":
-            return self._start_tailscale(expose=expose, local_url=local_url)
+            return self._start_tailscale(
+                expose=expose, local_url=local_url, verify_public=verify_public
+            )
 
         if mode == "cloudflare":
             return self._start_cloudflare(local_url=local_url)
+
+        if mode == "cloudflare_named":
+            return self._start_cloudflare_named(
+                local_url=local_url,
+                token=cloudflare_token,
+                hostname=cloudflare_hostname,
+            )
+
+        if mode == "ngrok":
+            return self._start_ngrok(
+                local_url=local_url,
+                authtoken=ngrok_authtoken,
+                domain=ngrok_domain,
+            )
 
         self.status = TunnelStatus(
             mode=mode,
@@ -105,7 +158,9 @@ class TunnelManager:
         match = re.search(r"https://login\.tailscale\.com/\S+", text)
         return match.group(0).rstrip(".,);") if match else None
 
-    def _start_tailscale(self, expose: str, local_url: str) -> TunnelStatus:
+    def _start_tailscale(
+        self, expose: str, local_url: str, verify_public: bool = False
+    ) -> TunnelStatus:
         binary = self._find_tailscale()
         if not binary:
             system = platform.system()
@@ -187,11 +242,26 @@ class TunnelManager:
 
         dns_name = self._get_tailscale_dns_name(binary)
         url = f"https://{dns_name}" if dns_name else local_url
+        if dns_name:
+            if verify_public:
+                ok, detail = _check_public_health(url, timeout=6.0)
+                if ok:
+                    msg = f"Tailscale {subcmd} active (public HTTPS verified)"
+                else:
+                    msg = (
+                        "Tailscale funnel enabled, but public HTTPS timed out "
+                        "(Tailscale ingress may be degraded or SSL cert is still provisioning). "
+                        f"Wait 20s or use Cloudflare/ngrok. [{detail}]"
+                    )
+            else:
+                msg = f"Tailscale {subcmd} active"
+        else:
+            msg = "Tailscale started; DNS name unavailable"
         self.status = TunnelStatus(
             mode="tailscale",
             active=bool(dns_name),
             url=url,
-            message=f"Tailscale {subcmd} active" if dns_name else "Tailscale started; DNS name unavailable",
+            message=msg,
         )
         self._write_public_url(f"{url}/mcp")
         return self.status
@@ -331,6 +401,224 @@ class TunnelManager:
                 active=False,
                 url=local_url,
                 message="cloudflared exited or failed to establish trycloudflare URL.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+        return self.status
+
+    @staticmethod
+    def _drain_stream(proc: subprocess.Popen[str], fh) -> None:
+        try:
+            if proc.stdout is not None:
+                for extra in proc.stdout:
+                    fh.write(extra)
+                    fh.flush()
+        except Exception:
+            pass
+        finally:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+    def _start_cloudflare_named(
+        self, local_url: str, token: str, hostname: str
+    ) -> TunnelStatus:
+        clean_token = token.strip()
+        clean_host = _normalize_hostname(hostname)
+        if not clean_token or not clean_host:
+            self.status = TunnelStatus(
+                mode="cloudflare_named",
+                active=False,
+                url=local_url,
+                message="Enter your Cloudflare Tunnel Token and Public Hostname in Permanent Tunnel Settings.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        binary = self._resolve_cloudflared()
+        if not binary:
+            self.status = TunnelStatus(
+                mode="cloudflare_named",
+                active=False,
+                url=local_url,
+                message="cloudflared sidecar not found. Reinstall Antimateri or install cloudflared.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        log_path = self.base_dir / "logs" / "cloudflared.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_file = log_path.open("a", encoding="utf-8")
+
+        self._proc = subprocess.Popen(
+            [binary, "tunnel", "--no-autoupdate", "run", "--token", clean_token],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            **platform_mac.subprocess_kwargs(),
+        )
+
+        registered = False
+        start_time = time.time()
+        deadline = start_time + 12
+        while time.time() < deadline and self._proc.stdout is not None:
+            if self._proc.poll() is not None:
+                break
+            line = self._proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            log_file.write(line)
+            log_file.flush()
+            if "Registered tunnel connection" in line:
+                registered = True
+                break
+            if time.time() - start_time >= 3.0 and self._proc.poll() is None and registered:
+                break
+
+        if self._proc.poll() is None:
+            threading.Thread(
+                target=self._drain_stream, args=(self._proc, log_file), daemon=True
+            ).start()
+            url = f"https://{clean_host}"
+            msg = (
+                "Cloudflare Permanent Tunnel active"
+                if registered
+                else "Cloudflare Permanent Tunnel started (connecting)"
+            )
+            self.status = TunnelStatus(
+                mode="cloudflare_named",
+                active=True,
+                url=url,
+                message=msg,
+            )
+            self._write_public_url(f"{url}/mcp")
+        else:
+            log_file.close()
+            self.status = TunnelStatus(
+                mode="cloudflare_named",
+                active=False,
+                url=local_url,
+                message="Cloudflare Permanent Tunnel exited. Check Tunnel Token and logs/cloudflared.log.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+        return self.status
+
+    @staticmethod
+    def _find_ngrok() -> str | None:
+        which_bin = shutil.which("ngrok")
+        if which_bin:
+            return which_bin
+        candidates: list[Path] = []
+        if platform.system() == "Windows":
+            for env_key in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+                base = os.environ.get(env_key)
+                if base:
+                    candidates.append(Path(base) / "ngrok" / "ngrok.exe")
+        elif platform.system() == "Darwin":
+            candidates.extend(
+                [Path("/opt/homebrew/bin/ngrok"), Path("/usr/local/bin/ngrok")]
+            )
+        else:
+            candidates.extend([Path("/usr/local/bin/ngrok"), Path("/usr/bin/ngrok")])
+        for path in candidates:
+            if path.is_file():
+                return str(path)
+        return None
+
+    def _start_ngrok(
+        self, local_url: str, authtoken: str, domain: str
+    ) -> TunnelStatus:
+        binary = self._find_ngrok()
+        if not binary:
+            self.status = TunnelStatus(
+                mode="ngrok",
+                active=False,
+                url=local_url,
+                message="ngrok CLI not found. Install ngrok and sign in for a free static domain.",
+                action_url="https://ngrok.com/download",
+                action_label="Download ngrok",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        clean_domain = _normalize_hostname(domain)
+        if not clean_domain:
+            self.status = TunnelStatus(
+                mode="ngrok",
+                active=False,
+                url=local_url,
+                message="Enter your free ngrok Static Domain in Permanent Tunnel Settings.",
+            )
+            self._write_public_url(f"{local_url}/mcp")
+            return self.status
+
+        log_path = self.base_dir / "logs" / "ngrok.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_file = log_path.open("a", encoding="utf-8")
+
+        env = os.environ.copy()
+        clean_token = authtoken.strip()
+        if clean_token:
+            env["NGROK_AUTHTOKEN"] = clean_token
+
+        self._proc = subprocess.Popen(
+            [
+                binary,
+                "http",
+                f"--url=https://{clean_domain}",
+                str(self.mcp_port),
+                "--log=stdout",
+                "--log-format=logfmt",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+            **platform_mac.subprocess_kwargs(),
+        )
+
+        started = False
+        deadline = time.time() + 12
+        while time.time() < deadline and self._proc.stdout is not None:
+            if self._proc.poll() is not None:
+                break
+            line = self._proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            log_file.write(line)
+            log_file.flush()
+            if "started tunnel" in line or "url=https://" in line:
+                started = True
+                break
+
+        if self._proc.poll() is None:
+            threading.Thread(
+                target=self._drain_stream, args=(self._proc, log_file), daemon=True
+            ).start()
+            url = f"https://{clean_domain}"
+            msg = (
+                "ngrok Permanent Domain active"
+                if started
+                else "ngrok Permanent Domain started (connecting)"
+            )
+            self.status = TunnelStatus(
+                mode="ngrok",
+                active=True,
+                url=url,
+                message=msg,
+            )
+            self._write_public_url(f"{url}/mcp")
+        else:
+            log_file.close()
+            self.status = TunnelStatus(
+                mode="ngrok",
+                active=False,
+                url=local_url,
+                message="ngrok exited. Check your Authtoken, Static Domain, and logs/ngrok.log.",
             )
             self._write_public_url(f"{local_url}/mcp")
         return self.status

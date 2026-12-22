@@ -24,7 +24,7 @@
     <div class="brand">
       <img src="/static/favicon.png" alt="Antimateri icon" class="brand-icon" width="24" height="24" />
       <h1>Antimateri</h1>
-      <span class="badge" id="version-badge">v0.1.2</span>
+      <span class="badge" id="version-badge">v0.1.3</span>
     </div>
     <div class="topbar-actions">
       <button id="check-update-btn" class="btn small" type="button">Check Update</button>
@@ -85,7 +85,35 @@
           <button class="btn small" data-tunnel="none">Local</button>
           <button class="btn small" data-tunnel="cloudflare">Cloudflare HTTPS</button>
           <button class="btn small" data-tunnel="tailscale">Tailscale</button>
+          <button class="btn small" data-tunnel="cloudflare_named">Cloudflare Permanent</button>
+          <button class="btn small" data-tunnel="ngrok">ngrok Permanent</button>
         </div>
+        <details id="permanent-tunnel-details" class="tunnel-details">
+          <summary>Permanent Tunnel Settings</summary>
+          <div class="tunnel-form-block">
+            <div class="field">
+              <label for="cf-hostname">Cloudflare Public Hostname</label>
+              <input id="cf-hostname" type="text" placeholder="mcp.yourdomain.com" />
+            </div>
+            <div class="field">
+              <label for="cf-token">Cloudflare Tunnel Token</label>
+              <input id="cf-token" type="password" placeholder="Paste token from Cloudflare Zero Trust" />
+            </div>
+            <p class="muted tunnel-hint">Target service in Cloudflare Zero Trust: <code>http://127.0.0.1:8767</code></p>
+            <button id="save-cf-named-btn" class="btn small primary" type="button">Connect Cloudflare Permanent</button>
+          </div>
+          <div class="tunnel-form-block">
+            <div class="field">
+              <label for="ngrok-domain">ngrok Free Static Domain</label>
+              <input id="ngrok-domain" type="text" placeholder="your-name.ngrok-free.app" />
+            </div>
+            <div class="field">
+              <label for="ngrok-token">ngrok Authtoken</label>
+              <input id="ngrok-token" type="password" placeholder="Paste authtoken from ngrok dashboard" />
+            </div>
+            <button id="save-ngrok-btn" class="btn small primary" type="button">Connect ngrok Permanent</button>
+          </div>
+        </details>
       </div>
 
       <div class="card">

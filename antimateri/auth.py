@@ -264,11 +264,13 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
     router = APIRouter()
 
     @router.get("/.well-known/oauth-authorization-server")
+    @router.get("/.well-known/oauth-authorization-server/mcp")
     async def oauth_metadata(request: Request) -> JSONResponse:
         base = str(request.base_url).rstrip("/")
         return JSONResponse(auth_manager.metadata(issuer_override=base))
 
     @router.get("/.well-known/oauth-protected-resource")
+    @router.get("/.well-known/oauth-protected-resource/mcp")
     async def oauth_protected_resource(request: Request) -> JSONResponse:
         base = str(request.base_url).rstrip("/")
         return JSONResponse(

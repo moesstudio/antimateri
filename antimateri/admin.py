@@ -32,8 +32,12 @@ class ConfigUpdateRequest(BaseModel):
 
 
 class TunnelStartRequest(BaseModel):
-    mode: Literal["none", "cloudflare", "tailscale"]
+    mode: Literal["none", "cloudflare", "tailscale", "cloudflare_named", "ngrok"]
     expose: Literal["funnel", "private"] = "funnel"
+    cloudflare_token: str | None = None
+    cloudflare_hostname: str | None = None
+    ngrok_authtoken: str | None = None
+    ngrok_domain: str | None = None
 
 
 class ContextUpdateRequest(BaseModel):
@@ -134,8 +138,24 @@ def create_admin_app(
         }
 
     @app.post("/api/tunnel/start", dependencies=[Depends(require_admin)])
-    async def api_tunnel_start(payload: TunnelStartRequest) -> dict[str, Any]:
-        status = tunnel_manager.start(mode=payload.mode, expose=payload.expose)
+    def api_tunnel_start(payload: TunnelStartRequest) -> dict[str, Any]:
+        if payload.cloudflare_token is not None and payload.cloudflare_token.strip():
+            ctx.config.tunnel.cloudflare_token = payload.cloudflare_token.strip()
+        if payload.cloudflare_hostname is not None:
+            ctx.config.tunnel.cloudflare_hostname = payload.cloudflare_hostname.strip()
+        if payload.ngrok_authtoken is not None and payload.ngrok_authtoken.strip():
+            ctx.config.tunnel.ngrok_authtoken = payload.ngrok_authtoken.strip()
+        if payload.ngrok_domain is not None:
+            ctx.config.tunnel.ngrok_domain = payload.ngrok_domain.strip()
+        status = tunnel_manager.start(
+            mode=payload.mode,
+            expose=payload.expose,
+            cloudflare_token=ctx.config.tunnel.cloudflare_token,
+            cloudflare_hostname=ctx.config.tunnel.cloudflare_hostname,
+            ngrok_authtoken=ctx.config.tunnel.ngrok_authtoken,
+            ngrok_domain=ctx.config.tunnel.ngrok_domain,
+            verify_public=True,
+        )
         ctx.config.tunnel.mode = payload.mode
         ctx.config.tunnel.expose = payload.expose
         save_config(ctx.config, base_dir)
@@ -153,7 +173,16 @@ def create_admin_app(
 
     @app.get("/api/config", dependencies=[Depends(require_admin)])
     async def api_get_config() -> dict[str, Any]:
-        return ctx.config.model_dump()
+        data = ctx.config.model_dump()
+        tunnel_data = data.get("tunnel") or {}
+        has_cf_tok = bool(tunnel_data.get("cloudflare_token"))
+        has_ng_tok = bool(tunnel_data.get("ngrok_authtoken"))
+        tunnel_data["cloudflare_token"] = ""
+        tunnel_data["ngrok_authtoken"] = ""
+        tunnel_data["has_cloudflare_token"] = has_cf_tok
+        tunnel_data["has_ngrok_authtoken"] = has_ng_tok
+        data["tunnel"] = tunnel_data
+        return data
 
     @app.put("/api/config", dependencies=[Depends(require_admin)])
     async def api_update_config(payload: ConfigUpdateRequest) -> dict[str, Any]:

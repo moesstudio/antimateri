@@ -6,6 +6,7 @@ import hmac
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -39,7 +40,19 @@ def build_mcp_server(ctx: RuntimeContext) -> MCPServer:
     return mcp_server
 
 
-def _is_allowed_host(raw_host: str) -> bool:
+def _normalize_hostname(raw: str) -> str:
+    value = raw.strip().lower()
+    if value.startswith("https://"):
+        value = value[8:]
+    elif value.startswith("http://"):
+        value = value[7:]
+    value = value.split("/", 1)[0].split("?", 1)[0].strip()
+    if value.startswith("["):
+        return value.split("]", 1)[0] + "]"
+    return value.rsplit(":", 1)[0].strip(".")
+
+
+def _is_allowed_host(raw_host: str, extra_hosts: set[str] | None = None) -> bool:
     host = raw_host.strip().lower()
     if not host:
         return False
@@ -49,7 +62,17 @@ def _is_allowed_host(raw_host: str) -> bool:
         hostname = host.rsplit(":", 1)[0]
     if hostname in {"127.0.0.1", "localhost", "[::1]", "testserver"}:
         return True
-    return hostname.endswith(".trycloudflare.com") or hostname.endswith(".ts.net")
+    if extra_hosts and hostname in extra_hosts:
+        return True
+    allowed_suffixes = (
+        ".trycloudflare.com",
+        ".ts.net",
+        ".ngrok-free.app",
+        ".ngrok-free.dev",
+        ".ngrok.app",
+        ".ngrok.io",
+    )
+    return hostname.endswith(allowed_suffixes)
 
 
 def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
@@ -68,6 +91,12 @@ def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
             yield
 
     app = FastAPI(title="Antimateri MCP Server", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Mcp-Session-Id"],
+    )
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -92,7 +121,17 @@ def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
             return await call_next(request)
 
         if path == "/mcp" or path.startswith("/mcp/"):
-            if not _is_allowed_host(request.headers.get("host", "")):
+            if request.method == "OPTIONS":
+                return await call_next(request)
+            extra_hosts: set[str] = set()
+            for candidate in (
+                ctx.config.tunnel.cloudflare_hostname,
+                ctx.config.tunnel.ngrok_domain,
+            ):
+                norm = _normalize_hostname(candidate)
+                if norm:
+                    extra_hosts.add(norm)
+            if not _is_allowed_host(request.headers.get("host", ""), extra_hosts=extra_hosts):
                 return JSONResponse(
                     {"error": "misdirected_request", "message": "Invalid Host header."},
                     status_code=421,

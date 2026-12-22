@@ -173,6 +173,27 @@ function renderConfig(cfg) {
   document.getElementById("access-scope").value = cfg.access_scope;
   document.getElementById("auth-mode").value = cfg.auth.mode;
   document.getElementById("allowed-paths").value = (cfg.allowed_paths || []).join("\n");
+  const tunnelCfg = cfg.tunnel || {};
+  const cfHostEl = document.getElementById("cf-hostname");
+  const cfTokEl = document.getElementById("cf-token");
+  const ngDomEl = document.getElementById("ngrok-domain");
+  const ngTokEl = document.getElementById("ngrok-token");
+  if (cfHostEl && document.activeElement !== cfHostEl) {
+    cfHostEl.value = tunnelCfg.cloudflare_hostname || "";
+  }
+  if (cfTokEl) {
+    cfTokEl.placeholder = tunnelCfg.has_cloudflare_token
+      ? "Saved (leave blank to keep)"
+      : "Paste token from Cloudflare Zero Trust";
+  }
+  if (ngDomEl && document.activeElement !== ngDomEl) {
+    ngDomEl.value = tunnelCfg.ngrok_domain || "";
+  }
+  if (ngTokEl) {
+    ngTokEl.placeholder = tunnelCfg.has_ngrok_authtoken
+      ? "Saved (leave blank to keep)"
+      : "Paste authtoken from ngrok dashboard";
+  }
 
   const tbody = document.querySelector("#policies-table tbody");
   tbody.innerHTML = "";
@@ -529,9 +550,13 @@ document.getElementById("tunnel-action-btn")?.addEventListener("click", async (e
   const url = e.currentTarget.dataset.url || "";
   if (!url) return;
   const label = e.currentTarget.textContent || "";
-  document.getElementById("tunnel-message").textContent = label.includes("Download")
-    ? "Opening Tailscale download page in your browser..."
-    : "Opening Tailscale approval in your browser...";
+  if (label.includes("ngrok")) {
+    document.getElementById("tunnel-message").textContent = "Opening ngrok download page in your browser...";
+  } else if (label.includes("Download")) {
+    document.getElementById("tunnel-message").textContent = "Opening Tailscale download page in your browser...";
+  } else {
+    document.getElementById("tunnel-message").textContent = "Opening Tailscale approval in your browser...";
+  }
   await api("/api/open-url", {
     method: "POST",
     body: JSON.stringify({ url }),
@@ -572,6 +597,25 @@ document.getElementById("copy-secret-btn").addEventListener("click", async () =>
 document.querySelectorAll("[data-tunnel]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const mode = btn.getAttribute("data-tunnel");
+    const details = document.getElementById("permanent-tunnel-details");
+    if (mode === "cloudflare_named") {
+      const host = (document.getElementById("cf-hostname")?.value || "").trim();
+      if (!host) {
+        if (details) details.open = true;
+        document.getElementById("tunnel-message").textContent = "Enter your Cloudflare Public Hostname and Tunnel Token below.";
+        document.getElementById("cf-hostname")?.focus();
+        return;
+      }
+    }
+    if (mode === "ngrok") {
+      const dom = (document.getElementById("ngrok-domain")?.value || "").trim();
+      if (!dom) {
+        if (details) details.open = true;
+        document.getElementById("tunnel-message").textContent = "Enter your ngrok Free Static Domain and Authtoken below.";
+        document.getElementById("ngrok-domain")?.focus();
+        return;
+      }
+    }
     document.getElementById("tunnel-message").textContent = `Switching to ${mode}...`;
     await api("/api/tunnel/start", {
       method: "POST",
@@ -579,6 +623,40 @@ document.querySelectorAll("[data-tunnel]").forEach((btn) => {
     });
     await loadAll();
   });
+});
+
+document.getElementById("save-cf-named-btn")?.addEventListener("click", async () => {
+  const cloudflare_hostname = (document.getElementById("cf-hostname")?.value || "").trim();
+  const cloudflare_token = (document.getElementById("cf-token")?.value || "").trim();
+  document.getElementById("tunnel-message").textContent = "Connecting Cloudflare Permanent Tunnel...";
+  await api("/api/tunnel/start", {
+    method: "POST",
+    body: JSON.stringify({
+      mode: "cloudflare_named",
+      cloudflare_hostname,
+      cloudflare_token: cloudflare_token || null,
+    }),
+  });
+  const tokEl = document.getElementById("cf-token");
+  if (tokEl) tokEl.value = "";
+  await loadAll();
+});
+
+document.getElementById("save-ngrok-btn")?.addEventListener("click", async () => {
+  const ngrok_domain = (document.getElementById("ngrok-domain")?.value || "").trim();
+  const ngrok_authtoken = (document.getElementById("ngrok-token")?.value || "").trim();
+  document.getElementById("tunnel-message").textContent = "Connecting ngrok Permanent Domain...";
+  await api("/api/tunnel/start", {
+    method: "POST",
+    body: JSON.stringify({
+      mode: "ngrok",
+      ngrok_domain,
+      ngrok_authtoken: ngrok_authtoken || null,
+    }),
+  });
+  const tokEl = document.getElementById("ngrok-token");
+  if (tokEl) tokEl.value = "";
+  await loadAll();
 });
 
 document.getElementById("save-scope-btn").addEventListener("click", async () => {

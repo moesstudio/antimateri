@@ -32,7 +32,14 @@ async def run_servers(mode: str | None = None, default_mode: str | None = None) 
 
     tunnel_mode = mode or cfg.tunnel.mode
     tunnel_manager = TunnelManager(base_dir=base_dir, mcp_port=cfg.mcp_port)
-    tunnel_status = tunnel_manager.start(mode=tunnel_mode, expose=cfg.tunnel.expose)
+    tunnel_status = tunnel_manager.start(
+        mode=tunnel_mode,
+        expose=cfg.tunnel.expose,
+        cloudflare_token=cfg.tunnel.cloudflare_token,
+        cloudflare_hostname=cfg.tunnel.cloudflare_hostname,
+        ngrok_authtoken=cfg.tunnel.ngrok_authtoken,
+        ngrok_domain=cfg.tunnel.ngrok_domain,
+    )
     update_manager = UpdateManager(base_dir=base_dir, current_version=__version__)
 
     ctx = RuntimeContext(
@@ -112,13 +119,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Start Antimateri MCP Server and Admin Dashboard")
     parser.add_argument(
         "--mode",
-        choices=["none", "tailscale", "cloudflare"],
+        choices=["none", "tailscale", "cloudflare", "cloudflare_named", "ngrok"],
         default=None,
         help="Tunnel mode override (default: value from config.json)",
     )
     parser.add_argument(
         "--default-mode",
-        choices=["none", "tailscale", "cloudflare"],
+        choices=["none", "tailscale", "cloudflare", "cloudflare_named", "ngrok"],
         default=None,
         help="Initial tunnel mode used only when config.json does not exist yet",
     )
