@@ -8,25 +8,32 @@ import signal
 
 import uvicorn
 
+from antimateri import __version__
 from antimateri.admin import create_admin_app
 from antimateri.auth import AuthManager
 from antimateri.bridge import BridgeManager
-from antimateri.config import ensure_tokens, get_base_dir, load_config
+from antimateri.config import ensure_tokens, get_base_dir, load_config, save_config
 from antimateri.scheduler import TaskScheduler
 from antimateri.security import ApprovalQueue, AuditLogger
 from antimateri.server import create_mcp_app
 from antimateri.tools import RuntimeContext
 from antimateri.tunnel import TunnelManager
+from antimateri.updater import UpdateManager
 
 
-async def run_servers(mode: str | None = None) -> None:
+async def run_servers(mode: str | None = None, default_mode: str | None = None) -> None:
     base_dir = get_base_dir()
+    config_existed = (base_dir / "config.json").exists()
     cfg = load_config(base_dir)
+    if not config_existed and mode is None and default_mode:
+        cfg.tunnel.mode = default_mode  # type: ignore[assignment]
+        save_config(cfg, base_dir)
     secret_token, admin_token = ensure_tokens(base_dir)
 
     tunnel_mode = mode or cfg.tunnel.mode
     tunnel_manager = TunnelManager(base_dir=base_dir, mcp_port=cfg.mcp_port)
     tunnel_status = tunnel_manager.start(mode=tunnel_mode, expose=cfg.tunnel.expose)
+    update_manager = UpdateManager(base_dir=base_dir, current_version=__version__)
 
     ctx = RuntimeContext(
         config=cfg,
@@ -51,6 +58,7 @@ async def run_servers(mode: str | None = None) -> None:
         scheduler=scheduler,
         bridge_manager=bridge_manager,
         secret_token=secret_token,
+        update_manager=update_manager,
     )
 
     mcp_server = uvicorn.Server(
@@ -108,8 +116,14 @@ def main() -> None:
         default=None,
         help="Tunnel mode override (default: value from config.json)",
     )
+    parser.add_argument(
+        "--default-mode",
+        choices=["none", "tailscale", "cloudflare"],
+        default=None,
+        help="Initial tunnel mode used only when config.json does not exist yet",
+    )
     args = parser.parse_args()
-    asyncio.run(run_servers(mode=args.mode))
+    asyncio.run(run_servers(mode=args.mode, default_mode=args.default_mode))
 
 
 if __name__ == "__main__":

@@ -72,6 +72,7 @@ class BackgroundTaskManager:
             stdout=fh,
             stderr=subprocess.STDOUT,
             text=True,
+            **platform_mac.subprocess_kwargs(),
         )
         rec = BackgroundTaskRecord(
             id=task_id,

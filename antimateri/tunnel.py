@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from antimateri import platform_mac
+
 
 @dataclass
 class TunnelStatus:
@@ -21,6 +24,7 @@ class TunnelStatus:
     url: str
     message: str
     action_url: str | None = None
+    action_label: str | None = None
 
 
 class TunnelManager:
@@ -69,17 +73,55 @@ class TunnelManager:
         self._write_public_url(f"{local_url}/mcp")
         return self.status
 
+    @staticmethod
+    def _find_tailscale() -> str | None:
+        which_bin = shutil.which("tailscale")
+        if which_bin:
+            return which_bin
+        candidates: list[Path] = []
+        if platform.system() == "Windows":
+            for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+                base = os.environ.get(env_key)
+                if base:
+                    candidates.append(Path(base) / "Tailscale" / "tailscale.exe")
+            candidates.append(Path(r"C:\Program Files\Tailscale\tailscale.exe"))
+        elif platform.system() == "Darwin":
+            candidates.extend(
+                [
+                    Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
+                    Path("/opt/homebrew/bin/tailscale"),
+                    Path("/usr/local/bin/tailscale"),
+                ]
+            )
+        else:
+            candidates.extend([Path("/usr/bin/tailscale"), Path("/usr/local/bin/tailscale")])
+        for path in candidates:
+            if path.is_file():
+                return str(path)
+        return None
+
+    @staticmethod
+    def _extract_tailscale_approval_url(text: str) -> str | None:
+        match = re.search(r"https://login\.tailscale\.com/\S+", text)
+        return match.group(0).rstrip(".,);") if match else None
+
     def _start_tailscale(self, expose: str, local_url: str) -> TunnelStatus:
-        mac_app_bin = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
-        binary = shutil.which("tailscale") or (
-            str(mac_app_bin) if mac_app_bin.is_file() else None
-        )
+        binary = self._find_tailscale()
         if not binary:
+            system = platform.system()
+            if system == "Windows":
+                msg = "Tailscale CLI not found. Install Tailscale for Windows and sign in."
+            elif system == "Darwin":
+                msg = "Tailscale CLI not found. Install Tailscale for macOS and sign in."
+            else:
+                msg = "Tailscale CLI not found. Install Tailscale for Linux and sign in."
             self.status = TunnelStatus(
                 mode="tailscale",
                 active=False,
                 url=local_url,
-                message="Tailscale CLI not found. Install Tailscale for macOS and sign in.",
+                message=msg,
+                action_url="https://tailscale.com/download",
+                action_label="Download Tailscale",
             )
             self._write_public_url(f"{local_url}/mcp")
             return self.status
@@ -92,6 +134,7 @@ class TunnelManager:
                 capture_output=True,
                 timeout=15,
                 check=False,
+                **platform_mac.subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             out_parts = []
@@ -101,30 +144,44 @@ class TunnelManager:
                 elif isinstance(chunk, str):
                     out_parts.append(chunk)
             combined = "\n".join(out_parts)
-            url_match = re.search(r"https://login\.tailscale\.com/\S+", combined)
-            action_url = url_match.group(0) if url_match else None
+            action_url = self._extract_tailscale_approval_url(combined)
             if action_url:
                 msg = "Tailscale Funnel needs one-time approval."
+                action_label = "Enable Tailscale Funnel (1x)"
             else:
-                msg = f"Tailscale {subcmd} timed out waiting for approval. Run `tailscale {subcmd} --bg {self.mcp_port}` in Terminal once."
+                msg = f"Tailscale {subcmd} timed out waiting for approval. Run `tailscale {subcmd} --bg {self.mcp_port}` in terminal once."
+                action_label = None
             self.status = TunnelStatus(
                 mode="tailscale",
                 active=False,
                 url=local_url,
                 message=msg,
                 action_url=action_url,
+                action_label=action_label,
             )
             self._write_public_url(f"{local_url}/mcp")
             return self.status
 
         if res.returncode != 0:
-            err = (res.stderr or res.stdout).strip() or f"tailscale {subcmd} failed."
-            self.status = TunnelStatus(
-                mode="tailscale",
-                active=False,
-                url=local_url,
-                message=f"Tailscale error: {err}",
-            )
+            combined = f"{res.stderr or ''}\n{res.stdout or ''}".strip()
+            action_url = self._extract_tailscale_approval_url(combined)
+            if action_url:
+                self.status = TunnelStatus(
+                    mode="tailscale",
+                    active=False,
+                    url=local_url,
+                    message="Tailscale Funnel needs one-time approval.",
+                    action_url=action_url,
+                    action_label="Enable Tailscale Funnel (1x)",
+                )
+            else:
+                err = combined or f"tailscale {subcmd} failed."
+                self.status = TunnelStatus(
+                    mode="tailscale",
+                    active=False,
+                    url=local_url,
+                    message=f"Tailscale error: {err}",
+                )
             self._write_public_url(f"{local_url}/mcp")
             return self.status
 
@@ -147,6 +204,7 @@ class TunnelManager:
             capture_output=True,
             timeout=10,
             check=False,
+            **platform_mac.subprocess_kwargs(),
         )
         if st.returncode != 0:
             return None
@@ -177,11 +235,18 @@ class TunnelManager:
     def _start_cloudflare(self, local_url: str) -> TunnelStatus:
         binary = self._resolve_cloudflared()
         if not binary:
+            system = platform.system()
+            if system == "Windows":
+                msg = "cloudflared not found. Install via: winget install Cloudflare.cloudflared"
+            elif system == "Darwin":
+                msg = "cloudflared not found. Install via: brew install cloudflared"
+            else:
+                msg = "cloudflared not found. Install cloudflared via your package manager."
             self.status = TunnelStatus(
                 mode="cloudflare",
                 active=False,
                 url=local_url,
-                message="cloudflared not found. Install via: brew install cloudflared",
+                message=msg,
             )
             self._write_public_url(f"{local_url}/mcp")
             return self.status
@@ -196,6 +261,7 @@ class TunnelManager:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            **platform_mac.subprocess_kwargs(),
         )
 
         found_url: str | None = None

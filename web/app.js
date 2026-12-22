@@ -56,15 +56,117 @@ function renderStatus(data) {
   if (actionBtn) {
     if (data.tunnel.action_url) {
       actionBtn.dataset.url = data.tunnel.action_url;
+      actionBtn.textContent = data.tunnel.action_label || "Enable Tailscale Funnel (1x)";
       actionBtn.classList.remove("hidden");
     } else {
       actionBtn.dataset.url = "";
       actionBtn.classList.add("hidden");
     }
   }
-  document.getElementById("host-name").textContent = data.system.hostname || "Mac";
-  const mac = data.system.macos ? `${data.system.macos.ProductName || "macOS"} ${data.system.macos.ProductVersion || ""}` : data.system.os;
-  document.getElementById("os-info").textContent = `${mac} (${data.system.architecture || ""})`;
+  document.querySelectorAll("[data-tunnel]").forEach((btn) => {
+    btn.classList.toggle("primary", btn.getAttribute("data-tunnel") === data.tunnel.mode);
+  });
+  const sysOs = data.system.os || "Host";
+  const hostLabelEl = document.getElementById("host-card-label");
+  if (hostLabelEl) {
+    if (sysOs === "Darwin") hostLabelEl.textContent = "macOS Host";
+    else if (sysOs === "Windows") hostLabelEl.textContent = "Windows Host";
+    else if (sysOs === "Linux") hostLabelEl.textContent = "Linux Host";
+    else hostLabelEl.textContent = "Host Machine";
+  }
+  document.getElementById("host-name").textContent = data.system.hostname || sysOs;
+  let osLabel = sysOs;
+  if (data.system.macos) {
+    osLabel = `${data.system.macos.ProductName || "macOS"} ${data.system.macos.ProductVersion || ""}`.trim();
+  } else if (data.system.windows_release) {
+    osLabel = data.system.windows_release;
+  }
+  const archLabel = data.system.architecture ? ` (${data.system.architecture})` : "";
+  const ramLabel = data.system.memory_gb ? ` · ${Math.round(data.system.memory_gb)} GB RAM` : "";
+  document.getElementById("os-info").textContent = `${osLabel}${archLabel}${ramLabel}`;
+}
+
+let updatePollTimer = null;
+let manualUpdateCheck = false;
+
+function stopUpdatePolling() {
+  if (updatePollTimer) {
+    clearInterval(updatePollTimer);
+    updatePollTimer = null;
+  }
+}
+
+function startUpdatePolling() {
+  if (updatePollTimer) return;
+  updatePollTimer = setInterval(async () => {
+    try {
+      const upd = await api("/api/update/status");
+      renderUpdate(upd);
+      if (upd.status !== "downloading" && upd.status !== "installing") {
+        stopUpdatePolling();
+      }
+    } catch (_) {
+      stopUpdatePolling();
+    }
+  }, 1000);
+}
+
+function renderUpdate(upd) {
+  const banner = document.getElementById("update-banner");
+  const titleEl = document.getElementById("update-title");
+  const badgeEl = document.getElementById("update-status-badge");
+  const msgEl = document.getElementById("update-message");
+  const progWrap = document.getElementById("update-progress-wrap");
+  const progBar = document.getElementById("update-progress-bar");
+  const installBtn = document.getElementById("install-update-btn");
+  const notesBtn = document.getElementById("release-notes-btn");
+  if (!banner || !upd) return;
+
+  const status = upd.status || "idle";
+  const shouldShow =
+    upd.update_available ||
+    status === "downloading" ||
+    status === "installing" ||
+    status === "ready" ||
+    (manualUpdateCheck && (status === "up_to_date" || status === "error" || status === "checking"));
+
+  banner.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  badgeEl.textContent = status.replace(/_/g, " ");
+  if (upd.update_available) {
+    titleEl.textContent = `Update Available: v${upd.latest_version}`;
+  } else if (status === "up_to_date") {
+    titleEl.textContent = "Up to Date";
+  } else if (status === "error") {
+    titleEl.textContent = "Update Status";
+  } else {
+    titleEl.textContent = "Checking for Updates";
+  }
+  msgEl.textContent = upd.message || "";
+
+  const showProgress = status === "downloading" || status === "installing";
+  progWrap.classList.toggle("hidden", !showProgress);
+  progBar.style.width = `${Math.max(0, Math.min(100, Number(upd.progress_percent) || 0))}%`;
+
+  const canInstall =
+    Boolean(upd.update_available && upd.download_url) &&
+    status !== "downloading" &&
+    status !== "installing" &&
+    status !== "ready";
+  installBtn.classList.toggle("hidden", !canInstall);
+  installBtn.disabled = false;
+
+  if (upd.release_url && upd.release_url.startsWith("https://")) {
+    notesBtn.dataset.url = upd.release_url;
+    notesBtn.classList.toggle("hidden", !upd.update_available && status !== "error");
+  } else {
+    notesBtn.classList.add("hidden");
+  }
+
+  if (showProgress) {
+    startUpdatePolling();
+  }
 }
 
 function renderConfig(cfg) {
@@ -383,10 +485,53 @@ document.getElementById("refresh-btn").addEventListener("click", () => {
   loadAll().catch(() => {});
 });
 
+document.getElementById("check-update-btn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("check-update-btn");
+  manualUpdateCheck = true;
+  btn.disabled = true;
+  btn.textContent = "Checking...";
+  try {
+    const upd = await api("/api/update/check", { method: "POST" });
+    renderUpdate(upd);
+  } catch (err) {
+    renderUpdate({ status: "error", update_available: false, message: String(err.message || err) });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check Update";
+  }
+});
+
+document.getElementById("install-update-btn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("install-update-btn");
+  btn.disabled = true;
+  try {
+    const upd = await api("/api/update/install", { method: "POST" });
+    renderUpdate(upd);
+    if (upd.status === "downloading" || upd.status === "installing") {
+      startUpdatePolling();
+    }
+  } catch (err) {
+    btn.disabled = false;
+    renderUpdate({ status: "error", update_available: true, message: String(err.message || err) });
+  }
+});
+
+document.getElementById("release-notes-btn")?.addEventListener("click", async (e) => {
+  const url = e.currentTarget.dataset.url || "";
+  if (!url) return;
+  await api("/api/open-url", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
+});
+
 document.getElementById("tunnel-action-btn")?.addEventListener("click", async (e) => {
   const url = e.currentTarget.dataset.url || "";
   if (!url) return;
-  document.getElementById("tunnel-message").textContent = "Opening Tailscale approval in your browser...";
+  const label = e.currentTarget.textContent || "";
+  document.getElementById("tunnel-message").textContent = label.includes("Download")
+    ? "Opening Tailscale download page in your browser..."
+    : "Opening Tailscale approval in your browser...";
   await api("/api/open-url", {
     method: "POST",
     body: JSON.stringify({ url }),
@@ -531,6 +676,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   try {
     await loadAll();
     hideLogin();
+    api("/api/update/check", { method: "POST" })
+      .then((upd) => renderUpdate(upd))
+      .catch(() => {});
   } catch (_) {}
 });
 

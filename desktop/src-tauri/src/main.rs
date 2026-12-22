@@ -5,6 +5,8 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -106,7 +108,7 @@ fn ensure_backend_running(project_root: &Path) {
 
     let mut cmd = if let Some(bin) = sidecar_backend.filter(|p| p.is_file()) {
         let mut c = Command::new(bin);
-        c.args(["--mode", "cloudflare"])
+        c.args(["--default-mode", "cloudflare"])
             .env("ANTIMATERI_HOME", project_root);
         if let Some(cf) = sidecar_cloudflared.filter(|p| p.is_file()) {
             c.env("ANTIMATERI_CLOUDFLARED", cf);
@@ -120,11 +122,11 @@ fn ensure_backend_running(project_root: &Path) {
 
         let mut c = if python_bin.exists() {
             let mut inner = Command::new(python_bin);
-            inner.args(["-m", "antimateri.cli", "--mode", "cloudflare"]);
+            inner.args(["-m", "antimateri.cli", "--default-mode", "cloudflare"]);
             inner
         } else {
             let mut inner = Command::new("uv");
-            inner.args(["run", "python", "-m", "antimateri.cli", "--mode", "cloudflare"]);
+            inner.args(["run", "python", "-m", "antimateri.cli", "--default-mode", "cloudflare"]);
             inner
         };
         c.env("ANTIMATERI_HOME", project_root);
@@ -132,6 +134,8 @@ fn ensure_backend_running(project_root: &Path) {
     };
 
     cmd.current_dir(project_root).stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
     #[cfg(not(target_os = "windows"))]
     cmd.env(
         "PATH",
@@ -176,6 +180,7 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     let mut child = Command::new("clip")
+        .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn clip: {e}"))?;

@@ -39,6 +39,7 @@ async def run_shell_impl(
         cwd=str(work_dir),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **platform_mac.subprocess_kwargs(),
     )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=max(1, timeout))
@@ -60,7 +61,7 @@ def register_shell_tools(mcp_server: Any, ctx: RuntimeContext) -> None:
     async def run_shell(
         command: str, cwd: str | None = None, timeout: int = 30
     ) -> dict[str, Any]:
-        """Run a zsh shell command inside an allowed directory."""
+        """Run a native shell command (PowerShell/zsh/bash) inside an allowed directory."""
         return await execute_with_guardrails(
             ctx,
             "run_shell",

@@ -29,6 +29,13 @@ def _windows_autostart_path() -> Path:
     )
 
 
+def subprocess_kwargs() -> dict[str, Any]:
+    """Return platform-specific subprocess options (hide console flash on Windows)."""
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 def _run_cmd(
     args: list[str], input_text: str | None = None, timeout: int = 10
 ) -> subprocess.CompletedProcess[str]:
@@ -39,6 +46,7 @@ def _run_cmd(
         capture_output=True,
         timeout=timeout,
         check=False,
+        **subprocess_kwargs(),
     )
 
 
@@ -102,7 +110,36 @@ def get_system_info() -> dict[str, Any]:
                 info["uptime"] = up.stdout.strip()
     elif system == "Windows":
         info["platform"] = platform.platform()
-        info["windows_version"] = platform.version()
+        ver = platform.version()
+        info["windows_version"] = ver
+        release = platform.release()
+        try:
+            build = int(ver.split(".")[-1]) if "." in ver else 0
+            info["windows_release"] = "Windows 11" if build >= 22000 else f"Windows {release}"
+        except ValueError:
+            info["windows_release"] = f"Windows {release}"
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                info["memory_gb"] = round(stat.ullTotalPhys / (1024**3), 2)
+        except Exception:
+            pass
 
     return info
 

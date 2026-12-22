@@ -21,6 +21,7 @@ from antimateri.tools import RuntimeContext
 from antimateri.tools.context_tools import ensure_context_files
 from antimateri.tools.skills import SkillManager
 from antimateri.tunnel import TunnelManager
+from antimateri.updater import UpdateManager
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -72,6 +73,7 @@ def create_admin_app(
     scheduler: TaskScheduler | None = None,
     bridge_manager: BridgeManager | None = None,
     secret_token: str = "",
+    update_manager: UpdateManager | None = None,
 ) -> FastAPI:
     """Create the Local Admin Dashboard FastAPI app."""
     app = FastAPI(title="Antimateri Local Admin", version=__version__)
@@ -90,6 +92,7 @@ def create_admin_app(
         base_dir=base_dir,
         include_global=ctx.config.include_global_skills,
     )
+    updater = update_manager or UpdateManager(base_dir=base_dir, current_version=__version__)
     resolved_secret = secret_token
     if not resolved_secret:
         secret_file = base_dir / "secret-token.txt"
@@ -124,6 +127,7 @@ def create_admin_app(
                 "url": ts.url,
                 "message": ts.message,
                 "action_url": ts.action_url,
+                "action_label": ts.action_label,
             },
             "system": platform_mac.get_system_info(),
             "pending_approvals_count": len(ctx.approval_queue.list_pending()),
@@ -143,6 +147,7 @@ def create_admin_app(
                 "url": status.url,
                 "message": status.message,
                 "action_url": status.action_url,
+                "action_label": status.action_label,
             },
         }
 
@@ -302,6 +307,18 @@ def create_admin_app(
             raise HTTPException(status_code=400, detail="Only https:// URLs are allowed.")
         platform_mac.open_app(target)
         return {"ok": True}
+
+    @app.get("/api/update/status", dependencies=[Depends(require_admin)])
+    async def api_update_status() -> dict[str, Any]:
+        return updater.get_status()
+
+    @app.post("/api/update/check", dependencies=[Depends(require_admin)])
+    def api_update_check() -> dict[str, Any]:
+        return updater.check_for_updates(force=True)
+
+    @app.post("/api/update/install", dependencies=[Depends(require_admin)])
+    async def api_update_install() -> dict[str, Any]:
+        return updater.start_install()
 
     if web_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")

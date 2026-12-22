@@ -1,5 +1,9 @@
 const invoke = window.__TAURI__?.core?.invoke;
 
+if (/Mac/i.test(navigator.platform || navigator.userAgent || "")) {
+  document.body.classList.add("platform-macos");
+}
+
 function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;

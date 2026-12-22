@@ -1,0 +1,395 @@
+"""Cross-platform auto-update manager backed by GitHub Releases + SHA-256 verification."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from antimateri import __version__, platform_mac
+
+GITHUB_REPO = "moesstudio/antimateri"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+CHECK_CACHE_SECONDS = 15 * 60
+
+
+def parse_version(version: str) -> tuple[int, ...]:
+    """Parse a semantic version tag like 'v0.1.2' into an integer tuple."""
+    cleaned = version.strip().lstrip("vV")
+    nums = re.findall(r"\d+", cleaned)
+    if not nums:
+        return (0,)
+    return tuple(int(n) for n in nums[:4])
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    """Return True when latest is strictly greater than current."""
+    a = list(parse_version(latest))
+    b = list(parse_version(current))
+    width = max(len(a), len(b))
+    a.extend([0] * (width - len(a)))
+    b.extend([0] * (width - len(b)))
+    return tuple(a) > tuple(b)
+
+
+def _normalize_arch(machine: str) -> str:
+    m = machine.strip().lower()
+    if m in {"arm64", "aarch64"}:
+        return "arm64"
+    if m in {"x86_64", "amd64", "x64", "i386", "i686"}:
+        return "x64"
+    return m
+
+
+def select_release_asset(
+    assets: list[dict[str, Any]],
+    system: str | None = None,
+    machine: str | None = None,
+) -> dict[str, Any] | None:
+    """Pick the best installer asset matching the target OS and CPU architecture."""
+    os_name = (system or platform.system()).strip()
+    arch = _normalize_arch(machine or platform.machine())
+
+    if os_name == "Windows":
+        if arch == "arm64":
+            preferred = ("arm64-setup.exe", "arm64_en-US.msi")
+        else:
+            preferred = ("x64-setup.exe", "x64_en-US.msi")
+    elif os_name == "Darwin":
+        if arch == "arm64":
+            preferred = ("aarch64.dmg",)
+        else:
+            preferred = ("x64.dmg",)
+    else:
+        # Linux
+        if arch == "arm64":
+            preferred = ("aarch64.AppImage", "arm64.deb")
+        else:
+            preferred = ("amd64.AppImage", "amd64.deb")
+
+    for suffix in preferred:
+        for asset in assets:
+            name = str(asset.get("name") or "")
+            if name.endswith(suffix):
+                return asset
+    return None
+
+
+def verify_sha256(file_path: Path, expected_digest: str | None) -> bool:
+    """Verify file SHA-256 against GitHub's 'sha256:<hex>' digest when provided."""
+    if not expected_digest:
+        return True
+    cleaned = expected_digest.strip().lower()
+    if cleaned.startswith("sha256:"):
+        cleaned = cleaned[7:].strip()
+    if not cleaned:
+        return True
+    digest = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower() == cleaned
+
+
+class UpdateManager:
+    """Manages checking, downloading, verifying, and launching OS-native updates."""
+
+    def __init__(
+        self,
+        base_dir: Path,
+        current_version: str = __version__,
+        releases_url: str = RELEASES_API_URL,
+    ) -> None:
+        self.base_dir = base_dir
+        self.current_version = current_version
+        self.releases_url = releases_url
+        self._lock = threading.Lock()
+        self._last_check_ts: float = 0.0
+        self._worker: threading.Thread | None = None
+        self._state: dict[str, Any] = {
+            "status": "idle",
+            "current_version": current_version,
+            "latest_version": current_version,
+            "update_available": False,
+            "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+            "release_notes": "",
+            "asset_name": None,
+            "download_url": None,
+            "expected_sha256": None,
+            "progress_percent": 0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "installer_path": None,
+            "message": "",
+            "checked_at": None,
+        }
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state)
+
+    def _update_state(self, **kwargs: Any) -> dict[str, Any]:
+        with self._lock:
+            self._state.update(kwargs)
+            return dict(self._state)
+
+    def check_for_updates(self, force: bool = False) -> dict[str, Any]:
+        """Check GitHub Releases latest endpoint with 15-minute caching."""
+        now = time.time()
+        with self._lock:
+            busy = self._state["status"] in {"downloading", "installing"}
+            cached = not force and self._last_check_ts > 0 and (now - self._last_check_ts) < CHECK_CACHE_SECONDS
+            if busy or cached:
+                return dict(self._state)
+
+        self._update_state(status="checking", message="Checking for updates...")
+        req = urllib.request.Request(
+            self.releases_url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"Antimateri/{self.current_version}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            return self._update_state(
+                status="error",
+                message=f"Could not check updates: {exc}",
+                checked_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+        tag_name = str(data.get("tag_name") or "").strip()
+        latest_version = tag_name.lstrip("vV") or self.current_version
+        release_url = str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases")
+        release_notes = str(data.get("body") or "").strip()
+        assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+        matched = select_release_asset(assets)
+        available = is_newer_version(latest_version, self.current_version)
+
+        asset_name = str(matched.get("name")) if matched and matched.get("name") else None
+        download_url = (
+            str(matched.get("browser_download_url"))
+            if matched and matched.get("browser_download_url")
+            else None
+        )
+        expected_sha256 = str(matched.get("digest")) if matched and matched.get("digest") else None
+
+        self._last_check_ts = now
+        if available and download_url:
+            status = "available"
+            message = f"Antimateri v{latest_version} is available."
+        elif available and not download_url:
+            status = "available"
+            message = f"Antimateri v{latest_version} is available (open release page to download)."
+        else:
+            status = "up_to_date"
+            message = f"You are on the latest version (v{self.current_version})."
+
+        return self._update_state(
+            status=status,
+            latest_version=latest_version,
+            update_available=available,
+            release_url=release_url,
+            release_notes=release_notes[:2000],
+            asset_name=asset_name,
+            download_url=download_url,
+            expected_sha256=expected_sha256,
+            progress_percent=0,
+            downloaded_bytes=0,
+            total_bytes=int(matched.get("size") or 0) if matched else 0,
+            message=message,
+            checked_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def start_install(self) -> dict[str, Any]:
+        """Download, verify, and launch the installer for the latest release."""
+        with self._lock:
+            if self._state["status"] in {"downloading", "installing"}:
+                return dict(self._state)
+
+        state = self.get_status()
+        if not state.get("update_available") or not state.get("download_url"):
+            state = self.check_for_updates(force=True)
+        if not state.get("update_available"):
+            return state
+        if not state.get("download_url") or not state.get("asset_name"):
+            return self._update_state(
+                status="error",
+                message="No compatible installer asset found for this platform.",
+            )
+
+        self._update_state(
+            status="downloading",
+            progress_percent=0,
+            downloaded_bytes=0,
+            message=f"Downloading {state['asset_name']}...",
+        )
+        worker = threading.Thread(
+            target=self._download_and_install,
+            args=(
+                str(state["asset_name"]),
+                str(state["download_url"]),
+                state.get("expected_sha256"),
+                int(state.get("total_bytes") or 0),
+            ),
+            daemon=True,
+        )
+        self._worker = worker
+        worker.start()
+        return self.get_status()
+
+    def _download_and_install(
+        self,
+        asset_name: str,
+        download_url: str,
+        expected_sha256: str | None,
+        known_total: int,
+    ) -> None:
+        updates_dir = self.base_dir / "updates"
+        updates_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(asset_name).name
+        dest_path = updates_dir / safe_name
+        part_path = updates_dir / f"{safe_name}.part"
+
+        req = urllib.request.Request(
+            download_url,
+            headers={"User-Agent": f"Antimateri/{self.current_version}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp, part_path.open("wb") as fh:
+                header_len = resp.headers.get("Content-Length")
+                total_bytes = int(header_len) if header_len and header_len.isdigit() else known_total
+                downloaded = 0
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    pct = int((downloaded * 100) / total_bytes) if total_bytes > 0 else 0
+                    self._update_state(
+                        downloaded_bytes=downloaded,
+                        total_bytes=total_bytes,
+                        progress_percent=min(pct, 99),
+                        message=f"Downloading {safe_name} ({min(pct, 99)}%)...",
+                    )
+            part_path.replace(dest_path)
+        except Exception as exc:
+            try:
+                if part_path.exists():
+                    part_path.unlink()
+            except OSError:
+                pass
+            self._update_state(status="error", message=f"Download failed: {exc}")
+            return
+
+        self._update_state(
+            status="installing",
+            progress_percent=100,
+            installer_path=str(dest_path),
+            message="Verifying SHA-256 checksum...",
+        )
+        if not verify_sha256(dest_path, expected_sha256):
+            try:
+                dest_path.unlink()
+            except OSError:
+                pass
+            self._update_state(
+                status="error",
+                installer_path=None,
+                message="SHA-256 verification failed. Update aborted for safety.",
+            )
+            return
+
+        try:
+            msg = self._launch_installer(dest_path)
+            self._update_state(status="ready", message=msg)
+        except Exception as exc:
+            self._update_state(
+                status="error",
+                message=f"Downloaded to {dest_path}, but failed to launch installer: {exc}",
+            )
+
+    @staticmethod
+    def _launch_installer(installer_path: Path) -> str:
+        system = platform.system()
+        if system == "Windows":
+            if installer_path.suffix.lower() == ".msi":
+                subprocess.Popen(
+                    ["msiexec", "/i", str(installer_path)],
+                    **platform_mac.subprocess_kwargs(),
+                )
+            else:
+                os.startfile(str(installer_path))  # type: ignore[attr-defined]
+            return "Installer launched. Follow the prompt to finish updating Antimateri."
+
+        if system == "Darwin":
+            if installer_path.suffix.lower() == ".dmg" and shutil.which("hdiutil"):
+                attach = subprocess.run(
+                    ["hdiutil", "attach", str(installer_path), "-nobrowse", "-quiet", "-plist"],
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                if attach.returncode == 0 and attach.stdout:
+                    plist = plistlib.loads(attach.stdout)
+                    mount_point = None
+                    for entity in plist.get("system-entities", []):
+                        mp = entity.get("mount-point")
+                        if mp:
+                            mount_point = Path(mp)
+                            break
+                    if mount_point is not None:
+                        src_app = mount_point / "Antimateri.app"
+                        apps_dir = Path("/Applications")
+                        if src_app.is_dir() and os.access(apps_dir, os.W_OK):
+                            script = (
+                                'sleep 1; '
+                                'rm -rf /Applications/Antimateri.app && '
+                                'ditto "$1" /Applications/Antimateri.app && '
+                                'hdiutil detach "$2" -quiet; '
+                                'open -a /Applications/Antimateri.app'
+                            )
+                            subprocess.Popen(
+                                ["/bin/sh", "-c", script, "_", str(src_app), str(mount_point)],
+                                start_new_session=True,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            return "Update verified. Replacing /Applications/Antimateri.app and relaunching..."
+            platform_mac.open_app(str(installer_path))
+            return f"Opened update image: {installer_path.name}"
+
+        # Linux
+        appimage_env = os.environ.get("APPIMAGE")
+        if appimage_env and installer_path.name.endswith(".AppImage"):
+            target = Path(appimage_env)
+            if os.access(target.parent, os.W_OK):
+                staged = target.with_suffix(".AppImage.new")
+                shutil.copy2(installer_path, staged)
+                staged.chmod(staged.stat().st_mode | stat.S_IEXEC)
+                staged.replace(target)
+                subprocess.Popen(
+                    [str(target)],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return "AppImage updated and relaunched."
+        platform_mac.open_app(str(installer_path.parent))
+        return f"Update downloaded to {installer_path}."

@@ -24,14 +24,30 @@
     <div class="brand">
       <img src="/static/favicon.png" alt="Antimateri icon" class="brand-icon" width="24" height="24" />
       <h1>Antimateri</h1>
-      <span class="badge" id="version-badge">v0.1.0</span>
+      <span class="badge" id="version-badge">v0.1.2</span>
     </div>
     <div class="topbar-actions">
-      <button id="refresh-btn" class="btn">Refresh</button>
+      <button id="check-update-btn" class="btn small" type="button">Check Update</button>
+      <button id="refresh-btn" class="btn small" type="button">Refresh</button>
     </div>
   </header>
 
   <main class="container">
+    <section id="update-banner" class="card panel update-banner hidden">
+      <div class="panel-header">
+        <h2 id="update-title">Update Available</h2>
+        <span class="badge" id="update-status-badge">available</span>
+      </div>
+      <p class="muted" id="update-message"></p>
+      <div id="update-progress-wrap" class="progress-track hidden">
+        <div id="update-progress-bar" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div class="btn-group">
+        <button id="install-update-btn" class="btn small primary hidden" type="button">Update Now</button>
+        <button id="release-notes-btn" class="btn small hidden" type="button">Release Notes</button>
+      </div>
+    </section>
+
     <section class="card panel quick-connect">
       <div class="panel-header">
         <h2>Quick Connect to Gemini Web</h2>
@@ -67,13 +83,13 @@
         </div>
         <div class="btn-group">
           <button class="btn small" data-tunnel="none">Local</button>
-          <button class="btn small primary" data-tunnel="cloudflare">Cloudflare HTTPS</button>
+          <button class="btn small" data-tunnel="cloudflare">Cloudflare HTTPS</button>
           <button class="btn small" data-tunnel="tailscale">Tailscale</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-label">macOS Host</div>
+        <div class="card-label" id="host-card-label">Host Machine</div>
         <div class="card-value" id="host-name">—</div>
         <div class="muted" id="os-info">—</div>
         <div class="btn-group">
