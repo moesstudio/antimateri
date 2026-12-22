@@ -28,6 +28,8 @@ DEFAULT_TOOL_POLICIES: dict[str, Literal["allow", "ask", "deny"]] = {
     "open_app": "ask",
     "read_memory": "allow",
     "update_memory": "ask",
+    "read_project_memory": "allow",
+    "save_project_memory": "ask",
     "read_rules": "allow",
     "update_rules": "ask",
     "list_windows": "allow",
