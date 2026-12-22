@@ -29,6 +29,7 @@ class ConfigUpdateRequest(BaseModel):
     allowed_paths: list[str] | None = None
     tool_policies: dict[str, Literal["allow", "ask", "deny"]] | None = None
     auth_mode: Literal["oauth", "token"] | None = None
+    auto_update: bool | None = None
 
 
 class TunnelStartRequest(BaseModel):
@@ -195,6 +196,8 @@ def create_admin_app(
                 ctx.config.tool_policies[k] = v
         if payload.auth_mode is not None:
             ctx.config.auth.mode = payload.auth_mode
+        if payload.auto_update is not None:
+            ctx.config.auto_update = payload.auto_update
         save_config(ctx.config, base_dir)
         return ctx.config.model_dump()
 

@@ -88,6 +88,16 @@ function renderStatus(data) {
 
 let updatePollTimer = null;
 let manualUpdateCheck = false;
+let autoUpdateEnabled = true;
+
+function renderAutoUpdateButton(enabled) {
+  autoUpdateEnabled = Boolean(enabled);
+  const btn = document.getElementById("autoupdate-btn");
+  if (!btn) return;
+  btn.dataset.enabled = autoUpdateEnabled ? "true" : "false";
+  btn.textContent = `Auto-Update: ${autoUpdateEnabled ? "ON" : "OFF"}`;
+  btn.classList.toggle("approve", autoUpdateEnabled);
+}
 
 function stopUpdatePolling() {
   if (updatePollTimer) {
@@ -173,6 +183,7 @@ function renderConfig(cfg) {
   document.getElementById("access-scope").value = cfg.access_scope;
   document.getElementById("auth-mode").value = cfg.auth.mode;
   document.getElementById("allowed-paths").value = (cfg.allowed_paths || []).join("\n");
+  renderAutoUpdateButton(cfg.auto_update !== false);
   const tunnelCfg = cfg.tunnel || {};
   const cfHostEl = document.getElementById("cf-hostname");
   const cfTokEl = document.getElementById("cf-token");
@@ -573,6 +584,15 @@ document.getElementById("autostart-btn").addEventListener("click", async () => {
   renderAutostart(res);
 });
 
+document.getElementById("autoupdate-btn")?.addEventListener("click", async () => {
+  const next = !autoUpdateEnabled;
+  const cfg = await api("/api/config", {
+    method: "PUT",
+    body: JSON.stringify({ auto_update: next }),
+  });
+  renderAutoUpdateButton(cfg.auto_update !== false);
+});
+
 document.getElementById("copy-url-btn").addEventListener("click", async () => {
   const url = document.getElementById("mcp-url").textContent;
   await navigator.clipboard.writeText(url);
@@ -755,7 +775,23 @@ window.addEventListener("DOMContentLoaded", async () => {
     await loadAll();
     hideLogin();
     api("/api/update/check", { method: "POST" })
-      .then((upd) => renderUpdate(upd))
+      .then(async (upd) => {
+        renderUpdate(upd);
+        if (
+          autoUpdateEnabled &&
+          upd &&
+          upd.packaged &&
+          upd.update_available &&
+          upd.download_url &&
+          upd.status !== "downloading" &&
+          upd.status !== "installing" &&
+          upd.status !== "ready"
+        ) {
+          const started = await api("/api/update/install", { method: "POST" });
+          renderUpdate(started);
+          startUpdatePolling();
+        }
+      })
       .catch(() => {});
   } catch (_) {}
 });

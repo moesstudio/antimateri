@@ -19,6 +19,7 @@ from antimateri.tools import RuntimeContext, gui_mac
 from antimateri.tunnel import TunnelManager
 from antimateri.updater import (
     UpdateManager,
+    _build_windows_silent_update_script,
     _finalize_download,
     is_newer_version,
     parse_version,
@@ -263,3 +264,48 @@ def test_finalize_download_falls_back_to_unique_filename(tmp_path: Path) -> None
     assert result != dest
     assert result.suffix == ".exe"
     assert result.read_bytes() == b"fallback-data"
+
+
+def test_windows_silent_update_script_content(tmp_path: Path) -> None:
+    installer = tmp_path / "Antimateri_0.1.5_x64-setup.exe"
+    install_dir = tmp_path / "App"
+    app_exe = install_dir / "Antimateri.exe"
+    script = _build_windows_silent_update_script(installer, install_dir, app_exe)
+    assert "'/S'" in script
+    assert "Antimateri','antimateri-backend" in script
+    assert "StartsWith($installDir" in script
+    assert "Start-Process -FilePath $appExe" in script
+    assert "Remove-Item -LiteralPath $installer" in script
+
+
+def test_launch_installer_windows_spawns_hidden_powershell(tmp_path: Path) -> None:
+    installer = tmp_path / "Antimateri_0.1.5_x64-setup.exe"
+    installer.write_bytes(b"exe")
+    with (
+        patch("antimateri.updater.platform.system", return_value="Windows"),
+        patch("antimateri.updater.shutil.which", return_value="powershell.exe"),
+        patch("antimateri.updater.subprocess.Popen") as mock_popen,
+    ):
+        msg = UpdateManager._launch_installer(installer, updates_dir=tmp_path)
+    assert "silently" in msg.lower()
+    assert (tmp_path / "apply-update.ps1").is_file()
+    cmd = mock_popen.call_args.args[0]
+    assert "-WindowStyle" in cmd and "Hidden" in cmd
+    assert "-File" in cmd
+
+
+async def test_admin_config_auto_update_toggle(tmp_path: Path) -> None:
+    ctx = _make_ctx(tmp_path)
+    tm = TunnelManager(base_dir=tmp_path)
+    app = create_admin_app(ctx, "secret-admin", tm, tmp_path)
+    headers = {"X-Admin-Token": "secret-admin"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_default = await client.get("/api/config", headers=headers)
+        assert r_default.status_code == 200
+        assert r_default.json()["auto_update"] is True
+
+        r_off = await client.put("/api/config", headers=headers, json={"auto_update": False})
+        assert r_off.status_code == 200
+        assert r_off.json()["auto_update"] is False
+        assert ctx.config.auto_update is False

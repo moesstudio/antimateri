@@ -134,6 +134,57 @@ def _finalize_download(
         return fallback
 
 
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _build_windows_silent_update_script(
+    installer_path: Path, install_dir: Path, app_exe: Path
+) -> str:
+    """Build a detached PowerShell script that closes, silently updates, and reopens Antimateri."""
+    inst_lit = _ps_quote(str(installer_path))
+    dir_lit = _ps_quote(str(install_dir))
+    exe_lit = _ps_quote(str(app_exe))
+    is_msi = installer_path.suffix.lower() == ".msi"
+    if is_msi:
+        run_block = (
+            "Start-Process -FilePath 'msiexec.exe' "
+            "-ArgumentList @('/i', $installer, '/qn', '/norestart') "
+            "-Wait -WindowStyle Hidden"
+        )
+    else:
+        run_block = (
+            "Start-Process -FilePath $installer "
+            "-ArgumentList '/S' "
+            "-Wait -WindowStyle Hidden"
+        )
+    return (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"$installer = {inst_lit}\n"
+        f"$installDir = {dir_lit}\n"
+        f"$appExe = {exe_lit}\n"
+        "Start-Sleep -Milliseconds 1500\n"
+        "Get-Process -Name 'Antimateri','antimateri-backend' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+        "Get-Process -Name 'cloudflared' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+        "$deadline = (Get-Date).AddSeconds(6)\n"
+        "while ((Get-Date) -lt $deadline) {\n"
+        "  $alive = Get-Process -Name 'Antimateri','antimateri-backend' -ErrorAction SilentlyContinue\n"
+        "  if (-not $alive) { break }\n"
+        "  Start-Sleep -Milliseconds 250\n"
+        "}\n"
+        f"{run_block}\n"
+        "Start-Sleep -Milliseconds 1000\n"
+        "if (Test-Path $appExe) {\n"
+        "  Start-Process -FilePath $appExe\n"
+        "} else {\n"
+        "  $fallbackExe = Join-Path $env:LOCALAPPDATA 'Antimateri\\Antimateri.exe'\n"
+        "  if (Test-Path $fallbackExe) { Start-Process -FilePath $fallbackExe }\n"
+        "}\n"
+        "Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\n"
+        "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n"
+    )
+
+
 class UpdateManager:
     """Manages checking, downloading, verifying, and launching OS-native updates."""
 
@@ -165,6 +216,7 @@ class UpdateManager:
             "installer_path": None,
             "message": "",
             "checked_at": None,
+            "packaged": bool(getattr(sys, "frozen", False)),
         }
 
     def get_status(self) -> dict[str, Any]:
@@ -347,7 +399,7 @@ class UpdateManager:
             return
 
         try:
-            msg = self._launch_installer(dest_path)
+            msg = self._launch_installer(dest_path, updates_dir=updates_dir)
             self._update_state(status="ready", message=msg)
         except Exception as exc:
             self._update_state(
@@ -356,23 +408,45 @@ class UpdateManager:
             )
 
     @staticmethod
-    def _launch_installer(installer_path: Path) -> str:
+    def _launch_installer(installer_path: Path, updates_dir: Path | None = None) -> str:
         system = platform.system()
+        target_dir = updates_dir or installer_path.parent
         if system == "Windows":
-            if installer_path.suffix.lower() == ".msi":
-                subprocess.Popen(
-                    ["msiexec", "/i", str(installer_path)],
-                    **platform_mac.subprocess_kwargs(),
-                )
-            else:
-                os.startfile(str(installer_path))  # type: ignore[attr-defined]
             if getattr(sys, "frozen", False):
-                def _release_backend_lock() -> None:
-                    time.sleep(2.5)
-                    os._exit(0)
-
-                threading.Thread(target=_release_backend_lock, daemon=True).start()
-            return "Installer launched. Follow the prompt to finish updating Antimateri."
+                install_dir = Path(sys.executable).resolve().parent
+            else:
+                local_appdata = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+                install_dir = Path(local_appdata) / "Antimateri"
+            app_exe = install_dir / "Antimateri.exe"
+            script_path = target_dir / "apply-update.ps1"
+            script_path.write_text(
+                _build_windows_silent_update_script(installer_path, install_dir, app_exe),
+                encoding="utf-8",
+            )
+            creationflags = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+            ps = shutil.which("powershell") or "powershell.exe"
+            subprocess.Popen(
+                [
+                    ps,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                    str(script_path),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=creationflags,
+            )
+            return "Installing update silently in the background. Antimateri will close and reopen automatically."
 
         if system == "Darwin":
             if installer_path.suffix.lower() == ".dmg" and shutil.which("hdiutil"):
@@ -395,19 +469,23 @@ class UpdateManager:
                         apps_dir = Path("/Applications")
                         if src_app.is_dir() and os.access(apps_dir, os.W_OK):
                             script = (
-                                'sleep 1; '
+                                'sleep 1.5; '
+                                'osascript -e \'quit app "Antimateri"\' >/dev/null 2>&1 || true; '
+                                'pkill -x antimateri-backend >/dev/null 2>&1 || true; '
+                                'sleep 0.5; '
                                 'rm -rf /Applications/Antimateri.app && '
-                                'ditto "$1" /Applications/Antimateri.app && '
-                                'hdiutil detach "$2" -quiet; '
+                                'ditto "$1" /Applications/Antimateri.app; '
+                                'hdiutil detach "$2" -quiet >/dev/null 2>&1 || true; '
+                                'rm -f "$3" >/dev/null 2>&1 || true; '
                                 'open -a /Applications/Antimateri.app'
                             )
                             subprocess.Popen(
-                                ["/bin/sh", "-c", script, "_", str(src_app), str(mount_point)],
+                                ["/bin/sh", "-c", script, "_", str(src_app), str(mount_point), str(installer_path)],
                                 start_new_session=True,
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
-                            return "Update verified. Replacing /Applications/Antimateri.app and relaunching..."
+                            return "Installing update silently. Antimateri will close and reopen automatically."
             platform_mac.open_app(str(installer_path))
             return f"Opened update image: {installer_path.name}"
 
@@ -419,13 +497,20 @@ class UpdateManager:
                 staged = target.with_suffix(".AppImage.new")
                 shutil.copy2(installer_path, staged)
                 staged.chmod(staged.stat().st_mode | stat.S_IEXEC)
-                staged.replace(target)
+                script = (
+                    'sleep 1.5; '
+                    'pkill -x antimateri-backend >/dev/null 2>&1 || true; '
+                    'sleep 0.5; '
+                    'mv -f "$1" "$2"; '
+                    'rm -f "$3" >/dev/null 2>&1 || true; '
+                    '"$2" >/dev/null 2>&1 &'
+                )
                 subprocess.Popen(
-                    [str(target)],
+                    ["/bin/sh", "-c", script, "_", str(staged), str(target), str(installer_path)],
                     start_new_session=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                return "AppImage updated and relaunched."
+                return "Installing AppImage update silently. Antimateri will reopen automatically."
         platform_mac.open_app(str(installer_path.parent))
         return f"Update downloaded to {installer_path}."

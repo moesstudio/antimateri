@@ -77,6 +77,7 @@ class AppConfig(BaseModel):
     tunnel: TunnelConfig = Field(default_factory=TunnelConfig)
     approval_timeout_seconds: int = 120
     include_global_skills: bool = True
+    auto_update: bool = True
 
 
 def get_base_dir() -> Path:
