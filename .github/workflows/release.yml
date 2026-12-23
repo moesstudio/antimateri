@@ -87,6 +87,8 @@ jobs:
             --collect-all starlette \
             --collect-all fastapi \
             --collect-all antimateri \
+            --collect-submodules playwright \
+            --collect-data playwright \
             --hidden-import uvicorn.logging \
             --hidden-import uvicorn.loops.auto \
             --hidden-import uvicorn.protocols.http.auto \
@@ -113,6 +115,8 @@ jobs:
             --collect-all starlette `
             --collect-all fastapi `
             --collect-all antimateri `
+            --collect-submodules playwright `
+            --collect-data playwright `
             --hidden-import uvicorn.logging `
             --hidden-import uvicorn.loops.auto `
             --hidden-import uvicorn.protocols.http.auto `

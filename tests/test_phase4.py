@@ -113,12 +113,12 @@ def test_admin_tokens_and_skills_endpoints(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_mcp_server_registers_all_37_tools(tmp_path: Path) -> None:
+async def test_mcp_server_registers_all_42_tools(tmp_path: Path) -> None:
     ctx = _make_ctx(tmp_path)
     server = build_mcp_server(ctx)
     tools = await server.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 37
+    assert len(names) == 42
     for expected in {
         "list_skills",
         "read_skill",
@@ -126,5 +126,10 @@ async def test_mcp_server_registers_all_37_tools(tmp_path: Path) -> None:
         "delete_skill",
         "read_project_memory",
         "save_project_memory",
+        "browser_connect_cdp",
+        "browser_press_key",
+        "browser_wait",
+        "browser_tabs",
+        "browser_scroll",
     }:
         assert expected in names

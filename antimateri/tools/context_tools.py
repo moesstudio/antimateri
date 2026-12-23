@@ -20,6 +20,7 @@ DEFAULT_RULES = (
     "- Before starting a specialized task, call `list_skills` and `read_skill` to follow any matching SKILL.md instructions.\n"
     "- When working inside a repository, call `read_project_memory(project_path)` FIRST before scanning files to save tokens.\n"
     "- After completing significant work or before moving a repository, call `save_project_memory(project_path, ...)` to store a portable checkpoint inside `.antimateri/MEMORY.md`.\n"
+    "- For web dashboards requiring login, use `browser_open` (launches persistent Brave/Chrome/Edge keeping logins) or `browser_connect_cdp` (attaches to a local browser started with `--remote-debugging-port=9222`).\n"
 )
 
 
