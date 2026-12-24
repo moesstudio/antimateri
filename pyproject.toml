@@ -1,6 +1,6 @@
 [project]
 name = "antimateri"
-version = "0.1.7"
+version = "0.1.8"
 description = "Cross-platform MCP server + offline-first Local Admin Dashboard for safe remote AI control (macOS, Windows, Linux)"
 readme = "README.md"
 requires-python = ">=3.11"

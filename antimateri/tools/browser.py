@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import shutil
 import socket
+import subprocess
 from typing import Any
 from urllib.parse import urlparse
 
@@ -174,8 +175,13 @@ class BrowserSession:
         profile_dir = self._profile_dir()
         launch_kwargs: dict[str, Any] = {
             "headless": headless,
-            "viewport": {"width": 1280, "height": 820},
+            "ignore_default_args": ["--enable-automation"],
+            "args": ["--disable-blink-features=AutomationControlled"],
         }
+        if headless:
+            launch_kwargs["viewport"] = {"width": 1280, "height": 820}
+        else:
+            launch_kwargs["no_viewport"] = True
         if exe_path:
             launch_kwargs["executable_path"] = exe_path
 
@@ -371,8 +377,66 @@ class BrowserSession:
         self._mode = "persistent"
 
 
+_ACTIVE_SESSION: BrowserSession | None = None
+
+
+async def close_active_browser_session() -> None:
+    """Release the active Playwright browser session so a native login window can open."""
+    if _ACTIVE_SESSION is not None:
+        await _ACTIVE_SESSION.close()
+
+
+def launch_manual_login_browser(
+    base_dir: Path,
+    url: str = "https://accounts.google.com",
+    preferred: str = "auto",
+) -> dict[str, Any]:
+    """Launch Brave/Chrome/Edge natively (no Playwright flags) on the shared browser-profile."""
+    safe_url = validate_browser_url(url)
+    exe_path, label = detect_system_browser(preferred=preferred)
+    if not exe_path:
+        raise RuntimeError(
+            "No Brave, Chrome, or Edge installation found. Install Brave or Chrome first."
+        )
+    profile_dir = base_dir / "browser-profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        exe_path,
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        safe_url,
+    ]
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if platform.system() == "Windows":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **popen_kwargs)
+    return {
+        "ok": True,
+        "browser": label,
+        "executable": exe_path,
+        "profile_dir": str(profile_dir),
+        "url": safe_url,
+        "message": (
+            f"Opened {label} natively on Antimateri's shared profile. "
+            "Sign in to Google/Cloudflare, close that browser window, then Gemini can reuse the session."
+        ),
+    }
+
+
 def register_browser_tools(mcp_server: Any, ctx: RuntimeContext) -> BrowserSession:
+    global _ACTIVE_SESSION
     session = BrowserSession(base_dir=ctx.base_dir)
+    _ACTIVE_SESSION = session
 
     @mcp_server.tool()
     async def browser_open(

@@ -18,6 +18,7 @@ from antimateri.config import save_config
 from antimateri.scheduler import TaskScheduler
 from antimateri.security import SecurityError
 from antimateri.tools import RuntimeContext
+from antimateri.tools.browser import close_active_browser_session, launch_manual_login_browser
 from antimateri.tools.context_tools import ensure_context_files
 from antimateri.tools.skills import SkillManager
 from antimateri.tunnel import TunnelManager
@@ -68,6 +69,11 @@ class SkillSaveRequest(BaseModel):
 
 class OpenUrlRequest(BaseModel):
     url: str
+
+
+class BrowserLoginRequest(BaseModel):
+    url: str = "https://accounts.google.com"
+    browser: str = "auto"
 
 
 def create_admin_app(
@@ -339,6 +345,21 @@ def create_admin_app(
             raise HTTPException(status_code=400, detail="Only https:// URLs are allowed.")
         platform_mac.open_app(target)
         return {"ok": True}
+
+    @app.post("/api/browser/login", dependencies=[Depends(require_admin)])
+    async def api_browser_login(
+        payload: BrowserLoginRequest | None = None,
+    ) -> dict[str, Any]:
+        req = payload or BrowserLoginRequest()
+        await close_active_browser_session()
+        try:
+            return launch_manual_login_browser(
+                base_dir=base_dir,
+                url=req.url,
+                preferred=req.browser,
+            )
+        except (RuntimeError, SecurityError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/update/status", dependencies=[Depends(require_admin)])
     async def api_update_status() -> dict[str, Any]:

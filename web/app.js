@@ -593,6 +593,24 @@ document.getElementById("autoupdate-btn")?.addEventListener("click", async () =>
   renderAutoUpdateButton(cfg.auto_update !== false);
 });
 
+document.getElementById("browser-login-btn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("browser-login-btn");
+  const statusEl = document.getElementById("browser-login-status");
+  btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Opening native browser for Google login...";
+  try {
+    const res = await api("/api/browser/login", {
+      method: "POST",
+      body: JSON.stringify({ url: "https://accounts.google.com", browser: "auto" }),
+    });
+    if (statusEl) statusEl.textContent = res.message || "Native browser opened.";
+  } catch (err) {
+    if (statusEl) statusEl.textContent = String(err.message || err);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById("copy-url-btn").addEventListener("click", async () => {
   const url = document.getElementById("mcp-url").textContent;
   await navigator.clipboard.writeText(url);

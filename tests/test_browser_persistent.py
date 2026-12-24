@@ -7,14 +7,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from httpx import ASGITransport, AsyncClient
+
+from antimateri.admin import create_admin_app
 from antimateri.config import AppConfig
 from antimateri.security import ApprovalQueue, AuditLogger, SecurityError
 from antimateri.tools import RuntimeContext
 from antimateri.tools.browser import (
     BrowserSession,
     detect_system_browser,
+    launch_manual_login_browser,
     validate_cdp_url,
 )
+from antimateri.tunnel import TunnelManager
 
 
 def _make_ctx(tmp_path: Path) -> RuntimeContext:
@@ -91,6 +96,9 @@ async def test_persistent_browser_open_and_actions(tmp_path: Path) -> None:
         assert call_args.args[0] == str(tmp_path / "browser-profile")
         assert call_args.kwargs["executable_path"] == "/usr/bin/brave"
         assert call_args.kwargs["headless"] is False
+        assert call_args.kwargs["ignore_default_args"] == ["--enable-automation"]
+        assert "--disable-blink-features=AutomationControlled" in call_args.kwargs["args"]
+        assert call_args.kwargs["no_viewport"] is True
 
         assert "Pressed 'Enter'" in await session.press_key("Enter")
         assert "Scrolled down" in await session.scroll("down", 400)
@@ -129,3 +137,35 @@ async def test_connect_cdp_does_not_close_user_context(tmp_path: Path) -> None:
         await session.close()
         fake_context.close.assert_not_awaited()
         fake_browser.close.assert_awaited_once()
+
+
+def test_launch_manual_login_browser_uses_shared_profile_no_automation(tmp_path: Path) -> None:
+    with (
+        patch("antimateri.tools.browser.detect_system_browser", return_value=("/usr/bin/brave", "brave")),
+        patch("antimateri.tools.browser.subprocess.Popen") as mock_popen,
+    ):
+        res = launch_manual_login_browser(tmp_path, url="https://accounts.google.com")
+    assert res["ok"] is True
+    assert res["browser"] == "brave"
+    cmd = mock_popen.call_args.args[0]
+    assert cmd[0] == "/usr/bin/brave"
+    assert f"--user-data-dir={tmp_path / 'browser-profile'}" in cmd
+    assert "--enable-automation" not in cmd
+    assert "https://accounts.google.com" in cmd
+
+
+async def test_admin_browser_login_endpoint(tmp_path: Path) -> None:
+    ctx = _make_ctx(tmp_path)
+    tm = TunnelManager(base_dir=tmp_path)
+    app = create_admin_app(ctx, "secret-admin", tm, tmp_path)
+    headers = {"X-Admin-Token": "secret-admin"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        with (
+            patch("antimateri.admin.close_active_browser_session", new=AsyncMock()) as mock_close,
+            patch("antimateri.admin.launch_manual_login_browser", return_value={"ok": True, "browser": "brave", "message": "Opened"}),
+        ):
+            r = await client.post("/api/browser/login", headers=headers, json={})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    mock_close.assert_awaited_once()
