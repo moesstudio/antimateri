@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hmac
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import Icon
 
 from antimateri import __version__
 from antimateri.auth import AuthManager, create_oauth_router
@@ -25,9 +28,44 @@ from antimateri.tools.system_mac import register_system_tools
 from antimateri.tools.tasks import register_task_tools
 
 
-def build_mcp_server(ctx: RuntimeContext) -> MCPServer:
+def _resolve_web_dir(base_dir: Path) -> Path:
+    web_dir = base_dir / "web"
+    if web_dir.is_dir():
+        return web_dir
+    if getattr(sys, "frozen", False):
+        meipass = Path(getattr(sys, "_MEIPASS", ""))
+        if (meipass / "web").is_dir():
+            return meipass / "web"
+    pkg_web = Path(__file__).resolve().parent.parent / "web"
+    return pkg_web
+
+
+def build_mcp_server(ctx: RuntimeContext, issuer: str | None = None) -> MCPServer:
     """Instantiate MCPServer and register all Antimateri tools."""
-    mcp_server = MCPServer("antimateri", version=__version__)
+    icons: list[Icon] = []
+    if issuer and issuer.startswith("https://"):
+        icons.append(
+            Icon(
+                src=f"{issuer.rstrip('/')}/icon.png",
+                mimeType="image/png",
+                sizes=["256x256"],
+            )
+        )
+    icons.append(
+        Icon(
+            src="https://moestech.my.id/assets/antimateri-icon.png",
+            mimeType="image/png",
+            sizes=["256x256"],
+        )
+    )
+    mcp_server = MCPServer(
+        name="antimateri",
+        title="Antimateri",
+        description="Cross-platform PC Agent & Local IDE MCP Server",
+        website_url="https://moestech.my.id",
+        icons=icons,
+        version=__version__,
+    )
     register_file_tools(mcp_server, ctx)
     register_shell_tools(mcp_server, ctx)
     register_git_tools(mcp_server, ctx)
@@ -77,7 +115,8 @@ def _is_allowed_host(raw_host: str, extra_hosts: set[str] | None = None) -> bool
 
 def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
     """Create FastAPI app hosting OAuth 2.1 routes + authenticated MCP Streamable HTTP."""
-    mcp_server = build_mcp_server(ctx)
+    mcp_server = build_mcp_server(ctx, issuer=auth_manager.issuer)
+    web_dir = _resolve_web_dir(ctx.base_dir)
     transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     mcp_subapp = mcp_server.streamable_http_app(
         streamable_http_path="/mcp",
@@ -100,7 +139,58 @@ def create_mcp_app(ctx: RuntimeContext, auth_manager: AuthManager) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "service": "antimateri-mcp"}
+        return {"status": "ok", "service": "antimateri-mcp", "version": __version__}
+
+    def _icon_png_path() -> Path | None:
+        for candidate in (web_dir / "icon-256.png", web_dir / "favicon.png"):
+            if candidate.is_file():
+                return candidate
+        return None
+
+    @app.get("/icon.png")
+    @app.get("/favicon.png")
+    @app.get("/apple-touch-icon.png")
+    async def serve_icon_png():
+        path = _icon_png_path()
+        if path is None:
+            return JSONResponse({"error": "icon_not_found"}, status_code=404)
+        return FileResponse(str(path), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+    @app.get("/favicon.ico")
+    async def serve_favicon_ico():
+        ico = web_dir / "favicon.ico"
+        if ico.is_file():
+            return FileResponse(str(ico), media_type="image/x-icon", headers={"Cache-Control": "public, max-age=3600"})
+        path = _icon_png_path()
+        if path is not None:
+            return FileResponse(str(path), media_type="image/png")
+        return JSONResponse({"error": "favicon_not_found"}, status_code=404)
+
+    @app.get("/")
+    async def mcp_root(request: Request) -> HTMLResponse:
+        base = str(request.base_url).rstrip("/")
+        html_doc = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antimateri — MCP PC Agent</title>
+  <meta property="og:title" content="Antimateri" />
+  <meta property="og:description" content="Cross-platform PC Agent &amp; Local IDE MCP Server" />
+  <meta property="og:image" content="{base}/icon.png" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+</head>
+<body style="font-family:system-ui,sans-serif;background:#0c1017;color:#eef2f7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+  <main style="text-align:center;padding:24px;">
+    <img src="/icon.png" alt="Antimateri" width="72" height="72" style="border-radius:16px;margin-bottom:12px;" />
+    <h1 style="margin:0 0 6px;font-size:22px;">Antimateri MCP Server</h1>
+    <p style="margin:0;color:#9aa7bd;font-size:14px;">v{__version__} · Connect via <code>{base}/mcp</code></p>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(html_doc)
 
     app.include_router(create_oauth_router(auth_manager))
 

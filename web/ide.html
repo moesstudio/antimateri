@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antimateri IDE</title>
+  <link rel="icon" type="image/png" href="/static/icon-256.png" />
+  <link rel="stylesheet" href="/static/ide.css" />
+</head>
+<body>
+  <div id="ide-auth-notice" class="auth-notice hidden">
+    <span>Admin token missing. Unlock in Control Panel or paste token below:</span>
+    <form id="ide-login-form">
+      <input id="ide-token-input" type="password" placeholder="Admin token" required />
+      <button type="submit" class="btn primary small">Unlock IDE</button>
+    </form>
+  </div>
+
+  <div id="ide-approval-bar" class="approval-bar hidden">
+    <div class="approval-info">
+      <strong id="approval-tool">—</strong>
+      <code id="approval-args"></code>
+    </div>
+    <div class="approval-actions">
+      <button id="approval-approve-btn" class="btn approve small" type="button">Approve</button>
+      <button id="approval-deny-btn" class="btn deny small" type="button">Deny</button>
+    </div>
+  </div>
+
+  <div class="ide-shell">
+    <aside class="ide-sidebar">
+      <div class="sidebar-head">
+        <select id="ws-select" title="Allowed workspace folder"></select>
+        <div class="sidebar-tools">
+          <button id="new-file-btn" class="icon-btn" type="button" title="New file">+F</button>
+          <button id="new-dir-btn" class="icon-btn" type="button" title="New folder">+D</button>
+          <button id="refresh-tree-btn" class="icon-btn" type="button" title="Refresh">↻</button>
+        </div>
+      </div>
+
+      <div class="sidebar-tabs">
+        <button id="tab-explorer-btn" class="stab active" type="button">Explorer</button>
+        <button id="tab-changes-btn" class="stab" type="button">Changes <span id="changes-count" class="pill">0</span></button>
+      </div>
+
+      <div id="file-tree" class="tree-pane"></div>
+      <div id="git-changes" class="tree-pane hidden"></div>
+
+      <div class="sidebar-foot">
+        <button id="open-memory-btn" class="btn small full" type="button">Open .antimateri/MEMORY.md</button>
+      </div>
+    </aside>
+
+    <main class="ide-main">
+      <div class="editor-topbar">
+        <div id="editor-tabs" class="editor-tabs"></div>
+        <div class="editor-actions">
+          <span id="save-indicator" class="sync-badge">Ready</span>
+          <button id="save-file-btn" class="btn primary small" type="button" disabled>Save</button>
+        </div>
+      </div>
+
+      <div id="editor-empty" class="editor-empty">
+        <img src="/static/icon-256.png" alt="Antimateri" width="44" height="44" />
+        <h2>Antimateri IDE</h2>
+        <p>Select a file from the explorer to edit, or let Gemini Web edit files live via MCP.</p>
+      </div>
+
+      <div id="monaco-host" class="editor-host hidden"></div>
+      <textarea id="fallback-editor" class="fallback-editor hidden" spellcheck="false"></textarea>
+    </main>
+  </div>
+
+  <footer class="ide-statusbar">
+    <span id="status-branch">branch: —</span>
+    <span id="status-file" class="status-file">No file open</span>
+    <span id="status-lang">plaintext</span>
+    <span id="status-approvals">Approvals: 0</span>
+  </footer>
+
+  <script src="/static/ide.js"></script>
+</body>
+</html>

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -74,6 +76,65 @@ class OpenUrlRequest(BaseModel):
 class BrowserLoginRequest(BaseModel):
     url: str = "https://accounts.google.com"
     browser: str = "auto"
+
+
+class IdeFileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+
+class IdeFileCreateRequest(BaseModel):
+    path: str
+    is_dir: bool = False
+
+
+IDE_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    "dist",
+    "build",
+    ".pytest_cache",
+    ".gradle",
+    ".wrangler",
+}
+
+_EXT_LANG_MAP = {
+    ".py": "python",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".jsx": "javascript",
+    ".json": "json",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "scss",
+    ".md": "markdown",
+    ".rs": "rust",
+    ".toml": "ini",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".sh": "shell",
+    ".ps1": "powershell",
+    ".sql": "sql",
+    ".xml": "xml",
+    ".svg": "xml",
+    ".go": "go",
+    ".swift": "swift",
+    ".kt": "kotlin",
+    ".java": "java",
+    ".c": "c",
+    ".cpp": "cpp",
+    ".h": "cpp",
+}
 
 
 def create_admin_app(
@@ -373,8 +434,165 @@ def create_admin_app(
     async def api_update_install() -> dict[str, Any]:
         return updater.start_install()
 
+    @app.get("/api/ide/roots", dependencies=[Depends(require_admin)])
+    async def api_ide_roots() -> dict[str, Any]:
+        roots: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw in ctx.config.allowed_paths:
+            try:
+                p = Path(raw).expanduser().resolve()
+            except Exception:
+                continue
+            key = str(p)
+            if p.is_dir() and key not in seen:
+                seen.add(key)
+                roots.append({"name": p.name or key, "path": key})
+        return {"roots": roots, "access_scope": ctx.config.access_scope}
+
+    @app.get("/api/ide/tree", dependencies=[Depends(require_admin)])
+    async def api_ide_tree(path: str) -> dict[str, Any]:
+        try:
+            target = ctx.path_guard().resolve(path, write=False)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not target.is_dir():
+            raise HTTPException(status_code=404, detail="Directory not found")
+        entries: list[dict[str, Any]] = []
+        for child in target.iterdir():
+            if child.is_dir() and child.name in IDE_SKIP_DIRS:
+                continue
+            is_dir = child.is_dir()
+            size = 0
+            if not is_dir:
+                try:
+                    size = child.stat().st_size
+                except OSError:
+                    size = 0
+            entries.append(
+                {
+                    "name": child.name,
+                    "path": str(child),
+                    "is_dir": is_dir,
+                    "size": size,
+                    "ext": child.suffix.lower() if not is_dir else "",
+                }
+            )
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        return {"path": str(target), "entries": entries}
+
+    @app.get("/api/ide/file", dependencies=[Depends(require_admin)])
+    async def api_ide_read_file(path: str) -> dict[str, Any]:
+        try:
+            target = ctx.path_guard().resolve(path, write=False)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        stat = target.stat()
+        if stat.st_size > 2 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 2 MB IDE editor limit.")
+        content = target.read_text(encoding="utf-8", errors="replace")
+        return {
+            "path": str(target),
+            "name": target.name,
+            "content": content,
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "language": _EXT_LANG_MAP.get(target.suffix.lower(), "plaintext"),
+        }
+
+    @app.put("/api/ide/file", dependencies=[Depends(require_admin)])
+    async def api_ide_write_file(payload: IdeFileWriteRequest) -> dict[str, Any]:
+        if ctx.config.access_scope == "read_only":
+            raise HTTPException(status_code=403, detail="Write blocked when access_scope is 'read_only'.")
+        try:
+            target = ctx.path_guard().resolve(payload.path, write=True)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(payload.content, encoding="utf-8")
+        stat = target.stat()
+        return {"ok": True, "path": str(target), "mtime": stat.st_mtime, "size": stat.st_size}
+
+    @app.post("/api/ide/file", dependencies=[Depends(require_admin)])
+    async def api_ide_create_file(payload: IdeFileCreateRequest) -> dict[str, Any]:
+        if ctx.config.access_scope == "read_only":
+            raise HTTPException(status_code=403, detail="Create blocked when access_scope is 'read_only'.")
+        try:
+            target = ctx.path_guard().resolve(payload.path, write=True)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if target.exists():
+            raise HTTPException(status_code=409, detail="Path already exists")
+        if payload.is_dir:
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("", encoding="utf-8")
+        return {"ok": True, "path": str(target), "is_dir": payload.is_dir}
+
+    @app.get("/api/ide/git", dependencies=[Depends(require_admin)])
+    async def api_ide_git(path: str) -> dict[str, Any]:
+        try:
+            target = ctx.path_guard().resolve(path, write=False)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not target.is_dir() or not shutil.which("git"):
+            return {"is_repo": False, "branch": "", "changes": []}
+        try:
+            res = subprocess.run(
+                ["git", "-C", str(target), "status", "--porcelain=v1", "-b"],
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=False,
+                **platform_mac.subprocess_kwargs(),
+            )
+        except Exception:
+            return {"is_repo": False, "branch": "", "changes": []}
+        if res.returncode != 0:
+            return {"is_repo": False, "branch": "", "changes": []}
+        branch = ""
+        changes: list[dict[str, str]] = []
+        for line in res.stdout.splitlines():
+            if line.startswith("## "):
+                branch = line[3:].split("...", 1)[0].strip()
+            elif len(line) >= 4:
+                status = line[:2].strip() or "M"
+                rel = line[3:].strip()
+                changes.append(
+                    {
+                        "status": status,
+                        "file": rel,
+                        "full_path": str(target / rel),
+                    }
+                )
+        return {"is_repo": True, "branch": branch, "changes": changes}
+
+    @app.get("/api/ide/memory", dependencies=[Depends(require_admin)])
+    async def api_ide_memory(path: str) -> dict[str, Any]:
+        try:
+            target = ctx.path_guard().resolve(path, write=False)
+        except SecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        mem_file = target / ".antimateri" / "MEMORY.md"
+        if not mem_file.is_file():
+            return {"exists": False, "path": str(mem_file), "content": ""}
+        return {
+            "exists": True,
+            "path": str(mem_file),
+            "content": mem_file.read_text(encoding="utf-8", errors="replace"),
+        }
+
     if web_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+        @app.get("/ide")
+        async def ide_index() -> FileResponse:
+            return FileResponse(
+                str(web_dir / "ide.html"),
+                headers={"Cache-Control": "no-store"},
+            )
 
         @app.get("/")
         async def index() -> FileResponse:

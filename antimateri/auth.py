@@ -166,6 +166,8 @@ class AuthManager:
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
             "scopes_supported": ["mcp:tools"],
+            "logo_uri": f"{base}/icon.png",
+            "service_documentation": "https://moestech.my.id",
         }
 
     def register_client(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -276,6 +278,8 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         return JSONResponse(
             {
                 "resource": f"{base}/mcp",
+                "resource_name": "Antimateri",
+                "logo_uri": f"{base}/icon.png",
                 "authorization_servers": [base],
                 "scopes_supported": ["mcp:tools"],
             }
@@ -312,10 +316,15 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
 <head>
   <meta charset="utf-8" />
   <title>Authorize Antimateri MCP</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/icon.png" />
   <style>
     body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#0f172a; color:#f8fafc; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }}
     .card {{ background:#1e293b; border:1px solid #334155; border-radius:12px; padding:24px; width:400px; box-shadow:0 12px 30px rgba(0,0,0,.35); }}
-    h1 {{ margin:0 0 8px; font-size:20px; }}
+    .brand {{ display:flex; align-items:center; gap:10px; margin-bottom:10px; }}
+    .brand img {{ width:32px; height:32px; border-radius:8px; }}
+    h1 {{ margin:0; font-size:20px; }}
     p {{ color:#cbd5e1; font-size:14px; line-height:1.5; }}
     input {{ width:100%; padding:10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:#f8fafc; margin:12px 0; box-sizing:border-box; }}
     button {{ width:100%; padding:10px 14px; border-radius:8px; border:none; background:#3b82f6; color:#fff; font-weight:600; cursor:pointer; }}
@@ -323,7 +332,10 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
 </head>
 <body>
   <div class="card">
-    <h1>Authorize MCP Client</h1>
+    <div class="brand">
+      <img src="/icon.png" alt="Antimateri icon" />
+      <h1>Authorize Antimateri MCP</h1>
+    </div>
     <p>Client <code>{safe_client}</code> is requesting scope <code>{safe_scope}</code>.</p>
     <form method="post" action="/oauth/authorize">
       <input type="hidden" name="client_id" value="{safe_client}" />

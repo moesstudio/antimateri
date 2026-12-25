@@ -21,6 +21,7 @@ const DEFAULT_HEIGHT: f64 = 780.0;
 
 struct AppState {
     panel_visible: Mutex<bool>,
+    workspace_mode: Mutex<String>,
     project_root: PathBuf,
 }
 
@@ -208,8 +209,49 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn layout_webviews(app: &AppHandle, width: f64, height: f64, panel_visible: bool) {
+fn layout_webviews(app: &AppHandle, width: f64, height: f64, panel_visible: bool, mode: &str) {
     let body_h = (height - TOOLBAR_HEIGHT).max(100.0);
+
+    if let Some(toolbar) = app.get_webview("toolbar") {
+        let _ = toolbar.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = toolbar.set_size(LogicalSize::new(width, TOOLBAR_HEIGHT));
+    }
+
+    if mode == "ide" {
+        let control_w = if panel_visible {
+            (width * 0.25).clamp(300.0, 380.0)
+        } else {
+            0.0
+        };
+        let remaining = (width - control_w).max(600.0);
+        let gemini_w = (remaining * 0.38).clamp(340.0, 520.0);
+        let ide_w = (remaining - gemini_w).max(260.0);
+
+        if let Some(ide) = app.get_webview("ide") {
+            let _ = ide.show();
+            let _ = ide.set_position(LogicalPosition::new(0.0, TOOLBAR_HEIGHT));
+            let _ = ide.set_size(LogicalSize::new(ide_w, body_h));
+        }
+        if let Some(gemini) = app.get_webview("gemini") {
+            let _ = gemini.set_position(LogicalPosition::new(ide_w, TOOLBAR_HEIGHT));
+            let _ = gemini.set_size(LogicalSize::new(gemini_w, body_h));
+        }
+        if let Some(control) = app.get_webview("control") {
+            if panel_visible {
+                let _ = control.show();
+                let _ = control.set_position(LogicalPosition::new(ide_w + gemini_w, TOOLBAR_HEIGHT));
+                let _ = control.set_size(LogicalSize::new(control_w, body_h));
+            } else {
+                let _ = control.hide();
+            }
+        }
+        return;
+    }
+
+    // Default "chat" mode
+    if let Some(ide) = app.get_webview("ide") {
+        let _ = ide.hide();
+    }
     let control_w = if panel_visible {
         CONTROL_WIDTH.min((width * 0.45).max(320.0))
     } else {
@@ -217,10 +259,6 @@ fn layout_webviews(app: &AppHandle, width: f64, height: f64, panel_visible: bool
     };
     let gemini_w = (width - control_w).max(320.0);
 
-    if let Some(toolbar) = app.get_webview("toolbar") {
-        let _ = toolbar.set_position(LogicalPosition::new(0.0, 0.0));
-        let _ = toolbar.set_size(LogicalSize::new(width, TOOLBAR_HEIGHT));
-    }
     if let Some(gemini) = app.get_webview("gemini") {
         let _ = gemini.set_position(LogicalPosition::new(0.0, TOOLBAR_HEIGHT));
         let _ = gemini.set_size(LogicalSize::new(gemini_w, body_h));
@@ -237,6 +275,40 @@ fn layout_webviews(app: &AppHandle, width: f64, height: f64, panel_visible: bool
 }
 
 #[tauri::command]
+fn set_workspace_mode(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    let next_mode = if mode == "ide" { "ide" } else { "chat" };
+    {
+        let mut mode_guard = state
+            .workspace_mode
+            .lock()
+            .map_err(|_| "Mode lock poisoned".to_string())?;
+        *mode_guard = next_mode.to_string();
+    }
+    let next_panel = if next_mode == "ide" { false } else { true };
+    {
+        let mut visible_guard = state
+            .panel_visible
+            .lock()
+            .map_err(|_| "State lock poisoned".to_string())?;
+        *visible_guard = next_panel;
+    }
+
+    if let Some(window) = app.get_window("main") {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let size = window
+            .inner_size()
+            .map_err(|e| format!("inner_size error: {e}"))?;
+        let logical = size.to_logical::<f64>(scale);
+        layout_webviews(&app, logical.width, logical.height, next_panel, next_mode);
+    }
+    Ok(serde_json::json!({ "mode": next_mode, "panel_visible": next_panel }))
+}
+
+#[tauri::command]
 fn toggle_control_panel(app: AppHandle, state: tauri::State<AppState>) -> Result<bool, String> {
     let mut visible_guard = state
         .panel_visible
@@ -245,6 +317,11 @@ fn toggle_control_panel(app: AppHandle, state: tauri::State<AppState>) -> Result
     *visible_guard = !*visible_guard;
     let visible = *visible_guard;
     drop(visible_guard);
+    let mode = state
+        .workspace_mode
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "chat".to_string());
 
     if let Some(window) = app.get_window("main") {
         let scale = window.scale_factor().unwrap_or(1.0);
@@ -252,7 +329,7 @@ fn toggle_control_panel(app: AppHandle, state: tauri::State<AppState>) -> Result
             .inner_size()
             .map_err(|e| format!("inner_size error: {e}"))?;
         let logical = size.to_logical::<f64>(scale);
-        layout_webviews(&app, logical.width, logical.height, visible);
+        layout_webviews(&app, logical.width, logical.height, visible, &mode);
     }
     Ok(visible)
 }
@@ -295,13 +372,20 @@ fn main() {
     } else {
         format!("http://127.0.0.1:8768/#token={}", admin_token)
     };
+    let ide_url = if admin_token.is_empty() {
+        "http://127.0.0.1:8768/ide".to_string()
+    } else {
+        format!("http://127.0.0.1:8768/ide#token={}", admin_token)
+    };
 
     tauri::Builder::default()
         .manage(AppState {
             panel_visible: Mutex::new(true),
+            workspace_mode: Mutex::new("chat".to_string()),
             project_root: project_root.clone(),
         })
         .invoke_handler(tauri::generate_handler![
+            set_workspace_mode,
             toggle_control_panel,
             reload_gemini,
             copy_mcp_url,
@@ -351,10 +435,20 @@ fn main() {
                 LogicalSize::new(CONTROL_WIDTH, DEFAULT_HEIGHT - TOOLBAR_HEIGHT),
             )?;
 
+            let parsed_ide_url: tauri::Url = ide_url.parse()?;
+            let ide_builder =
+                WebviewBuilder::new("ide", WebviewUrl::External(parsed_ide_url));
+            let ide_webview = window.add_child(
+                ide_builder,
+                LogicalPosition::new(0.0, TOOLBAR_HEIGHT),
+                LogicalSize::new(DEFAULT_WIDTH * 0.6, DEFAULT_HEIGHT - TOOLBAR_HEIGHT),
+            )?;
+            let _ = ide_webview.hide();
+
             if let Ok(size) = window.inner_size() {
                 let scale = window.scale_factor().unwrap_or(1.0);
                 let logical = size.to_logical::<f64>(scale);
-                layout_webviews(app.handle(), logical.width, logical.height, true);
+                layout_webviews(app.handle(), logical.width, logical.height, true, "chat");
             }
 
             let handle = app.handle().clone();
@@ -363,13 +457,18 @@ fn main() {
                     if let Some(win) = handle.get_window("main") {
                         let scale = win.scale_factor().unwrap_or(1.0);
                         let logical = physical_size.to_logical::<f64>(scale);
-                        let visible = handle
-                            .state::<AppState>()
+                        let state = handle.state::<AppState>();
+                        let visible = state
                             .panel_visible
                             .lock()
                             .map(|g| *g)
                             .unwrap_or(true);
-                        layout_webviews(&handle, logical.width, logical.height, visible);
+                        let mode = state
+                            .workspace_mode
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| "chat".to_string());
+                        layout_webviews(&handle, logical.width, logical.height, visible, &mode);
                     }
                 }
             });

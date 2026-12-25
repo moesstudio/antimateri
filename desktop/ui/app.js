@@ -36,3 +36,23 @@ document.getElementById("toggle-panel-btn").addEventListener("click", async () =
   const btn = document.getElementById("toggle-panel-btn");
   btn.textContent = visible ? "Hide Control Panel" : "Show Control Panel";
 });
+
+async function switchWorkspaceMode(mode) {
+  if (!invoke) return;
+  const res = await invoke("set_workspace_mode", { mode });
+  document.getElementById("mode-chat-btn")?.classList.toggle("active", res.mode === "chat");
+  document.getElementById("mode-ide-btn")?.classList.toggle("active", res.mode === "ide");
+  const panelBtn = document.getElementById("toggle-panel-btn");
+  if (panelBtn) {
+    panelBtn.textContent = res.panel_visible ? "Hide Control Panel" : "Show Control Panel";
+  }
+  showToast(res.mode === "ide" ? "IDE Mode" : "Chat Mode");
+}
+
+document.getElementById("mode-chat-btn")?.addEventListener("click", () => {
+  switchWorkspaceMode("chat");
+});
+
+document.getElementById("mode-ide-btn")?.addEventListener("click", () => {
+  switchWorkspaceMode("ide");
+});
