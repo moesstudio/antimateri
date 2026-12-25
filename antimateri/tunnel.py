@@ -32,10 +32,14 @@ def _normalize_hostname(raw: str) -> str:
 
 
 def _check_public_health(url: str, timeout: float = 6.0) -> tuple[bool, str]:
+    from antimateri.updater import build_ssl_context
+
     target = f"{url.rstrip('/')}/health"
     req = urllib.request.Request(target, headers={"User-Agent": "Antimateri-HealthCheck"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(
+            req, timeout=timeout, context=build_ssl_context()
+        ) as resp:
             status = getattr(resp, "status", 200)
             if 200 <= status < 400:
                 return True, f"HTTP {status}"

@@ -21,6 +21,7 @@ from antimateri.updater import (
     UpdateManager,
     _build_windows_silent_update_script,
     _finalize_download,
+    build_ssl_context,
     is_newer_version,
     parse_version,
     select_release_asset,
@@ -309,3 +310,27 @@ async def test_admin_config_auto_update_toggle(tmp_path: Path) -> None:
         assert r_off.status_code == 200
         assert r_off.json()["auto_update"] is False
         assert ctx.config.auto_update is False
+
+
+def test_build_ssl_context_and_check_passes_context(tmp_path: Path) -> None:
+    import ssl
+
+    ctx = build_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)
+
+    payload = json.dumps(
+        {
+            "tag_name": "v0.2.1",
+            "html_url": "https://github.com/moesstudio/antimateri/releases/tag/v0.2.1",
+            "body": "SSL fix",
+            "assets": SAMPLE_ASSETS,
+        }
+    ).encode("utf-8")
+    fake_resp = MagicMock()
+    fake_resp.__enter__.return_value = io.BytesIO(payload)
+    fake_resp.__exit__.return_value = False
+
+    mgr = UpdateManager(base_dir=tmp_path, current_version="0.2.1")
+    with patch("urllib.request.urlopen", return_value=fake_resp) as mock_open:
+        mgr.check_for_updates(force=True)
+    assert isinstance(mock_open.call_args.kwargs.get("context"), ssl.SSLContext)

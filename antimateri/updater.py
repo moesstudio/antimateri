@@ -9,6 +9,7 @@ import platform
 import plistlib
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -25,6 +26,29 @@ from antimateri import __version__, platform_mac
 GITHUB_REPO = "moesstudio/antimateri"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 CHECK_CACHE_SECONDS = 15 * 60
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Create an SSLContext using bundled certifi CA certs with OS CA-bundle fallbacks."""
+    try:
+        import certifi
+
+        ca_file = certifi.where()
+        if ca_file and Path(ca_file).is_file():
+            return ssl.create_default_context(cafile=ca_file)
+    except Exception:
+        pass
+    for candidate in (
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+    ):
+        if Path(candidate).is_file():
+            try:
+                return ssl.create_default_context(cafile=candidate)
+            except Exception:
+                continue
+    return ssl.create_default_context()
 
 
 def parse_version(version: str) -> tuple[int, ...]:
@@ -246,7 +270,9 @@ class UpdateManager:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(
+                req, timeout=10, context=build_ssl_context()
+            ) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             return self._update_state(
@@ -353,7 +379,12 @@ class UpdateManager:
             headers={"User-Agent": f"Antimateri/{self.current_version}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp, part_path.open("wb") as fh:
+            with (
+                urllib.request.urlopen(
+                    req, timeout=60, context=build_ssl_context()
+                ) as resp,
+                part_path.open("wb") as fh,
+            ):
                 header_len = resp.headers.get("Content-Length")
                 total_bytes = int(header_len) if header_len and header_len.isdigit() else known_total
                 downloaded = 0

@@ -89,6 +89,7 @@ jobs:
             --collect-all antimateri \
             --collect-submodules playwright \
             --collect-data playwright \
+            --collect-data certifi \
             --hidden-import uvicorn.logging \
             --hidden-import uvicorn.loops.auto \
             --hidden-import uvicorn.protocols.http.auto \
@@ -117,6 +118,7 @@ jobs:
             --collect-all antimateri `
             --collect-submodules playwright `
             --collect-data playwright `
+            --collect-data certifi `
             --hidden-import uvicorn.logging `
             --hidden-import uvicorn.loops.auto `
             --hidden-import uvicorn.protocols.http.auto `

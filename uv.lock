@@ -38,9 +38,10 @@ wheels = [
 
 [[package]]
 name = "antimateri"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
+    { name = "certifi" },
     { name = "fastapi" },
     { name = "mcp" },
     { name = "playwright" },
@@ -58,6 +59,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi", specifier = ">=2024.8.30" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "mcp", specifier = ">=1.9.0" },
     { name = "playwright", specifier = ">=1.50.0" },

@@ -1,6 +1,6 @@
 [project]
 name = "antimateri"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cross-platform MCP server + offline-first Local Admin Dashboard for safe remote AI control (macOS, Windows, Linux)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -10,6 +10,7 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.9.0",
     "playwright>=1.50.0",
+    "certifi>=2024.8.30",
 ]
 
 [dependency-groups]
