@@ -268,31 +268,38 @@ def test_finalize_download_falls_back_to_unique_filename(tmp_path: Path) -> None
 
 
 def test_windows_silent_update_script_content(tmp_path: Path) -> None:
-    installer = tmp_path / "Antimateri_0.1.5_x64-setup.exe"
+    installer = tmp_path / "Antimateri_0.2.2_x64-setup.exe"
     install_dir = tmp_path / "App"
     app_exe = install_dir / "Antimateri.exe"
     script = _build_windows_silent_update_script(installer, install_dir, app_exe)
     assert "'/S'" in script
-    assert "Antimateri','antimateri-backend" in script
+    assert "Antimateri','antimateri-desktop','antimateri-backend" in script
+    assert "update.log" in script
     assert "StartsWith($installDir" in script
-    assert "Start-Process -FilePath $appExe" in script
+    assert "antimateri-desktop.exe" in script
     assert "Remove-Item -LiteralPath $installer" in script
 
 
 def test_launch_installer_windows_spawns_hidden_powershell(tmp_path: Path) -> None:
-    installer = tmp_path / "Antimateri_0.1.5_x64-setup.exe"
+    installer = tmp_path / "Antimateri_0.2.2_x64-setup.exe"
     installer.write_bytes(b"exe")
     with (
         patch("antimateri.updater.platform.system", return_value="Windows"),
         patch("antimateri.updater.shutil.which", return_value="powershell.exe"),
         patch("antimateri.updater.subprocess.Popen") as mock_popen,
+        patch("antimateri.updater.subprocess.DETACHED_PROCESS", 0x00000008, create=True),
+        patch("antimateri.updater.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+        patch("antimateri.updater.subprocess.CREATE_NEW_PROCESS_GROUP", 0x00000200, create=True),
     ):
         msg = UpdateManager._launch_installer(installer, updates_dir=tmp_path)
     assert "silently" in msg.lower()
     assert (tmp_path / "apply-update.ps1").is_file()
     cmd = mock_popen.call_args.args[0]
+    flags = mock_popen.call_args.kwargs["creationflags"]
     assert "-WindowStyle" in cmd and "Hidden" in cmd
     assert "-File" in cmd
+    assert (flags & 0x08000000) != 0
+    assert (flags & 0x00000008) == 0
 
 
 async def test_admin_config_auto_update_toggle(tmp_path: Path) -> None:

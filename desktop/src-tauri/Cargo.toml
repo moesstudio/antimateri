@@ -1,6 +1,6 @@
 [package]
 name = "antimateri-desktop"
-version = "0.2.1"
+version = "0.2.2"
 description = "Antimateri Split-View Desktop App (Gemini Web + Local Control Center)"
 authors = ["Antimateri"]
 edition = "2021"

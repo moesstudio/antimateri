@@ -172,38 +172,55 @@ def _build_windows_silent_update_script(
     is_msi = installer_path.suffix.lower() == ".msi"
     if is_msi:
         run_block = (
-            "Start-Process -FilePath 'msiexec.exe' "
+            "$p = Start-Process -FilePath 'msiexec.exe' "
             "-ArgumentList @('/i', $installer, '/qn', '/norestart') "
-            "-Wait -WindowStyle Hidden"
+            "-Wait -PassThru -WindowStyle Hidden"
         )
     else:
         run_block = (
-            "Start-Process -FilePath $installer "
+            "$p = Start-Process -FilePath $installer "
             "-ArgumentList '/S' "
-            "-Wait -WindowStyle Hidden"
+            "-Wait -PassThru -WindowStyle Hidden"
         )
     return (
         "$ErrorActionPreference = 'SilentlyContinue'\n"
         f"$installer = {inst_lit}\n"
         f"$installDir = {dir_lit}\n"
         f"$appExe = {exe_lit}\n"
-        "Start-Sleep -Milliseconds 1500\n"
-        "Get-Process -Name 'Antimateri','antimateri-backend' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\n"
-        "Get-Process -Name 'cloudflared' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
-        "$deadline = (Get-Date).AddSeconds(6)\n"
+        "$logFile = Join-Path (Split-Path -Parent $installer) 'update.log'\n"
+        "function Log([string]$m) { Add-Content -LiteralPath $logFile -Value (\"[{0}] {1}\" -f (Get-Date -Format 'u'), $m) }\n"
+        "Log \"Starting silent update with $installer (installDir=$installDir)\"\n"
+        "Start-Sleep -Milliseconds 2000\n"
+        "Get-Process -Name 'Antimateri','antimateri-desktop','antimateri-backend' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+        "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue\n"
+        "$deadline = (Get-Date).AddSeconds(8)\n"
         "while ((Get-Date) -lt $deadline) {\n"
-        "  $alive = Get-Process -Name 'Antimateri','antimateri-backend' -ErrorAction SilentlyContinue\n"
-        "  if (-not $alive) { break }\n"
+        "  $alive = Get-Process -Name 'Antimateri','antimateri-desktop','antimateri-backend' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID }\n"
+        "  $inDir = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) }\n"
+        "  if (-not $alive -and -not $inDir) { break }\n"
         "  Start-Sleep -Milliseconds 250\n"
         "}\n"
+        "Log 'Processes stopped; launching installer'\n"
         f"{run_block}\n"
+        "Log \"Installer exited with code $($p.ExitCode)\"\n"
         "Start-Sleep -Milliseconds 1000\n"
-        "if (Test-Path $appExe) {\n"
-        "  Start-Process -FilePath $appExe\n"
-        "} else {\n"
-        "  $fallbackExe = Join-Path $env:LOCALAPPDATA 'Antimateri\\Antimateri.exe'\n"
-        "  if (Test-Path $fallbackExe) { Start-Process -FilePath $fallbackExe }\n"
+        "$candidates = @(\n"
+        "  $appExe,\n"
+        "  (Join-Path $installDir 'Antimateri.exe'),\n"
+        "  (Join-Path $installDir 'antimateri-desktop.exe'),\n"
+        "  (Join-Path $env:LOCALAPPDATA 'Antimateri\\Antimateri.exe'),\n"
+        "  (Join-Path $env:LOCALAPPDATA 'Antimateri\\antimateri-desktop.exe')\n"
+        ")\n"
+        "$launched = $false\n"
+        "foreach ($cand in $candidates) {\n"
+        "  if ($cand -and (Test-Path -LiteralPath $cand)) {\n"
+        "    Start-Process -FilePath $cand\n"
+        "    Log \"Relaunched $cand\"\n"
+        "    $launched = $true\n"
+        "    break\n"
+        "  }\n"
         "}\n"
+        "if (-not $launched) { Log 'WARNING: No app executable found to relaunch' }\n"
         "Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\n"
         "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n"
     )
@@ -456,7 +473,6 @@ class UpdateManager:
             )
             creationflags = (
                 getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                | getattr(subprocess, "DETACHED_PROCESS", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             )
             ps = shutil.which("powershell") or "powershell.exe"
