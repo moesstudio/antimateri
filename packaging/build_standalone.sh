@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+VERSION="$(grep -E '^version = ' "$ROOT_DIR/pyproject.toml" | head -n1 | cut -d'"' -f2 || true)"
+VERSION="${VERSION:-0.2.2}"
 TARGET_TRIPLE="${TARGET_TRIPLE:-aarch64-apple-darwin}"
 BIN_DIR="$ROOT_DIR/desktop/src-tauri/binaries"
 mkdir -p "$BIN_DIR" "$ROOT_DIR/dist"
@@ -25,6 +27,9 @@ uv run pyinstaller \
   --collect-all starlette \
   --collect-all fastapi \
   --collect-all antimateri \
+  --collect-submodules playwright \
+  --collect-data playwright \
+  --collect-data certifi \
   --hidden-import uvicorn.logging \
   --hidden-import uvicorn.loops.auto \
   --hidden-import uvicorn.protocols.http.auto \
@@ -53,9 +58,9 @@ echo "=== 4. Building Tauri v2 standalone app & DMG ==="
 (cd "$ROOT_DIR/desktop" && npx --yes @tauri-apps/cli@2 build --bundles app,dmg)
 
 echo "=== 5. Copying standalone bundles to dist/ ==="
-rm -rf "$ROOT_DIR/dist/Antimateri.app" "$ROOT_DIR/dist/Antimateri-0.1.0-macOS-standalone.dmg"
+rm -rf "$ROOT_DIR/dist/Antimateri.app" "$ROOT_DIR/dist/Antimateri-${VERSION}-macOS-standalone.dmg"
 cp -R "$ROOT_DIR/desktop/src-tauri/target/release/bundle/macos/Antimateri.app" "$ROOT_DIR/dist/Antimateri.app"
-cp "$ROOT_DIR/desktop/src-tauri/target/release/bundle/dmg/Antimateri_0.1.0_aarch64.dmg" "$ROOT_DIR/dist/Antimateri-0.1.0-macOS-standalone.dmg"
+cp "$ROOT_DIR/desktop/src-tauri/target/release/bundle/dmg/Antimateri_${VERSION}_aarch64.dmg" "$ROOT_DIR/dist/Antimateri-${VERSION}-macOS-standalone.dmg"
 
 echo "=== Standalone Build Complete ==="
-ls -lh "$ROOT_DIR/dist/Antimateri.app/Contents/MacOS/" "$ROOT_DIR/dist/Antimateri-0.1.0-macOS-standalone.dmg"
+ls -lh "$ROOT_DIR/dist/Antimateri.app/Contents/MacOS/" "$ROOT_DIR/dist/Antimateri-${VERSION}-macOS-standalone.dmg"

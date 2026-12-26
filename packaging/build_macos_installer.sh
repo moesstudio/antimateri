@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="Antimateri"
-VERSION="0.1.0"
+VERSION="$(grep -E '^version = ' "$ROOT_DIR/pyproject.toml" | head -n1 | cut -d'"' -f2 || true)"
+VERSION="${VERSION:-0.2.2}"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 DMG_PATH="$DIST_DIR/${APP_NAME}-${VERSION}-macOS.dmg"
 STAGING_DIR="$DIST_DIR/.dmg_staging"
@@ -12,7 +13,7 @@ STAGING_DIR="$DIST_DIR/.dmg_staging"
 rm -rf "$APP_BUNDLE" "$STAGING_DIR" "$DMG_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$STAGING_DIR"
 
-ICON_SRC="$ROOT_DIR/Icon Antimateri.jpeg"
+ICON_SRC="$ROOT_DIR/packaging/icon-source.jpeg"
 ICON_PLIST=""
 if [ -f "$ICON_SRC" ]; then
   ICONSET_DIR="$DIST_DIR/AppIcon.iconset"

@@ -1,8 +1,11 @@
 [package]
 name = "antimateri-desktop"
 version = "0.2.2"
-description = "Antimateri Split-View Desktop App (Gemini Web + Local Control Center)"
-authors = ["Antimateri"]
+description = "Antimateri Split-View Desktop App & Built-in IDE (Gemini Web + Monaco Editor + Local Control Center)"
+authors = ["Mustamar (MoesStudio)"]
+license = "MIT"
+repository = "https://github.com/moesstudio/antimateri"
+homepage = "https://moestech.my.id"
 edition = "2021"
 
 [build-dependencies]

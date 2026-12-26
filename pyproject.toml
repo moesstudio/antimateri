@@ -1,8 +1,11 @@
 [project]
 name = "antimateri"
 version = "0.2.2"
-description = "Cross-platform MCP server + offline-first Local Admin Dashboard for safe remote AI control (macOS, Windows, Linux)"
+description = "Cross-platform MCP Server, Split-View Desktop App & Built-in IDE for safe AI-assisted computer control (macOS, Windows, Linux)"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Mustamar (MoesStudio)" }]
+keywords = ["mcp", "model-context-protocol", "gemini", "desktop", "ide", "tauri", "automation"]
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.9.0",
@@ -23,6 +26,12 @@ dev = [
 
 [project.scripts]
 antimateri = "antimateri.cli:main"
+
+[project.urls]
+Homepage = "https://moestech.my.id"
+Repository = "https://github.com/moesstudio/antimateri"
+Releases = "https://github.com/moesstudio/antimateri/releases"
+Issues = "https://github.com/moesstudio/antimateri/issues"
 
 [build-system]
 requires = ["hatchling"]
