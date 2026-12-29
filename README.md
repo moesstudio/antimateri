@@ -147,8 +147,8 @@ uv run pytest -v
 
 To trigger the automated 6-platform GitHub Release build:
 ```bash
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
 ## Security & License
@@ -298,8 +298,8 @@ uv run pytest -v
 
 Untuk memicu build otomatis 6 platform di GitHub Releases:
 ```bash
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
 ## Keamanan & Lisensi

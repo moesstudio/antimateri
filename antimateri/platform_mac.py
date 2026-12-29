@@ -14,6 +14,37 @@ from typing import Any
 LAUNCH_AGENT_LABEL = "com.antimateri.agent"
 LAUNCH_AGENT_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCH_AGENT_LABEL}.plist"
 LINUX_AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "antimateri.desktop"
+LINUX_SYSTEMD_SYSTEM_PATH = Path("/etc/systemd/system/antimateri.service")
+LINUX_SYSTEMD_USER_PATH = Path.home() / ".config" / "systemd" / "user" / "antimateri.service"
+
+
+def is_headless_linux() -> bool:
+    """Return True on Linux when neither X11 ($DISPLAY) nor Wayland ($WAYLAND_DISPLAY) is set."""
+    return platform.system() == "Linux" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    )
+
+
+def _read_linux_distro(os_release_path: Path = Path("/etc/os-release")) -> str | None:
+    """Parse PRETTY_NAME from /etc/os-release when available."""
+    if not os_release_path.is_file():
+        return None
+    try:
+        for line in os_release_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'") or None
+    except OSError:
+        return None
+    return None
+
+
+def _linux_autostart_mode() -> tuple[str, Path]:
+    has_systemd = Path("/run/systemd/system").is_dir() and bool(shutil.which("systemctl"))
+    if has_systemd and getattr(os, "geteuid", lambda: 1)() == 0:
+        return "systemd_system", LINUX_SYSTEMD_SYSTEM_PATH
+    if has_systemd and is_headless_linux():
+        return "systemd_user", LINUX_SYSTEMD_USER_PATH
+    return "xdg", LINUX_AUTOSTART_PATH
 
 
 def _windows_autostart_path() -> Path:
@@ -96,6 +127,10 @@ def get_system_info() -> dict[str, Any]:
                 info["uptime"] = up.stdout.strip()
     elif system == "Linux":
         info["platform"] = platform.platform()
+        info["headless"] = is_headless_linux()
+        distro = _read_linux_distro()
+        if distro:
+            info["linux_distro"] = distro
         meminfo = Path("/proc/meminfo")
         if meminfo.is_file():
             for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -155,12 +190,16 @@ def clipboard_get() -> str:
         ps = shutil.which("powershell") or "powershell"
         res = _run_cmd([ps, "-NoProfile", "-Command", "Get-Clipboard"])
     else:
-        if shutil.which("wl-paste"):
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
             res = _run_cmd(["wl-paste", "--no-newline"])
-        elif shutil.which("xclip"):
+        elif os.environ.get("DISPLAY") and shutil.which("xclip"):
             res = _run_cmd(["xclip", "-selection", "clipboard", "-o"])
-        elif shutil.which("xsel"):
+        elif os.environ.get("DISPLAY") and shutil.which("xsel"):
             res = _run_cmd(["xsel", "--clipboard", "--output"])
+        elif not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise RuntimeError(
+                "Clipboard unavailable on headless Linux (no $DISPLAY or $WAYLAND_DISPLAY)."
+            )
         else:
             raise RuntimeError("No clipboard utility found (install wl-clipboard, xclip, or xsel).")
     if res.returncode != 0:
@@ -179,12 +218,16 @@ def clipboard_set(text: str) -> None:
         clip = shutil.which("clip") or "clip"
         res = _run_cmd([clip], input_text=text)
     else:
-        if shutil.which("wl-copy"):
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
             res = _run_cmd(["wl-copy"], input_text=text)
-        elif shutil.which("xclip"):
+        elif os.environ.get("DISPLAY") and shutil.which("xclip"):
             res = _run_cmd(["xclip", "-selection", "clipboard"], input_text=text)
-        elif shutil.which("xsel"):
+        elif os.environ.get("DISPLAY") and shutil.which("xsel"):
             res = _run_cmd(["xsel", "--clipboard", "--input"], input_text=text)
+        elif not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise RuntimeError(
+                "Clipboard unavailable on headless Linux (no $DISPLAY or $WAYLAND_DISPLAY)."
+            )
         else:
             raise RuntimeError("No clipboard utility found (install wl-clipboard, xclip, or xsel).")
     if res.returncode != 0:
@@ -211,11 +254,19 @@ def open_app(target: str) -> str:
     elif system == "Windows":
         os.startfile(expanded)  # type: ignore[attr-defined]
     else:
+        if is_headless_linux():
+            raise RuntimeError(
+                "No graphical display ($DISPLAY or $WAYLAND_DISPLAY) available on this headless Linux host."
+            )
         if not shutil.which("xdg-open"):
             raise RuntimeError("xdg-open is not available on this system.")
-        res = _run_cmd(["xdg-open", expanded])
-        if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or f"Failed to open '{target}'.")
+        subprocess.Popen(
+            ["xdg-open", expanded],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
     return f"Opened: {target}"
 
@@ -235,7 +286,7 @@ def get_autostart_status(plist_path: Path | None = None) -> dict[str, Any]:
     elif system == "Windows":
         target = _windows_autostart_path()
     else:
-        target = LINUX_AUTOSTART_PATH
+        _, target = _linux_autostart_mode()
 
     return {
         "enabled": target.exists(),
@@ -250,7 +301,9 @@ def _backend_program_args(base_dir: Path, mode: str) -> list[str]:
     exe = base_dir / ".venv" / ("Scripts" if platform.system() == "Windows" else "bin") / (
         "python.exe" if platform.system() == "Windows" else "python"
     )
-    return [str(exe), "-m", "antimateri.cli", "--mode", mode]
+    if exe.is_file():
+        return [str(exe), "-m", "antimateri.cli", "--mode", mode]
+    return [sys.executable, "-m", "antimateri.cli", "--mode", mode]
 
 
 def set_autostart(
@@ -308,8 +361,44 @@ def set_autostart(
             target.unlink()
         return get_autostart_status()
 
-    # Linux XDG autostart
-    target = LINUX_AUTOSTART_PATH
+    # Linux systemd or XDG autostart
+    linux_mode, target = _linux_autostart_mode()
+    if linux_mode in {"systemd_system", "systemd_user"}:
+        systemctl_prefix = ["systemctl"] if linux_mode == "systemd_system" else ["systemctl", "--user"]
+        wanted_by = "multi-user.target" if linux_mode == "systemd_system" else "default.target"
+        if enabled:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            args_str = " ".join(f'"{a}"' for a in _backend_program_args(base_dir, mode))
+            target.write_text(
+                "[Unit]\n"
+                "Description=Antimateri MCP Server & Admin Dashboard\n"
+                "After=network-online.target\n"
+                "Wants=network-online.target\n"
+                "\n"
+                "[Service]\n"
+                "Type=simple\n"
+                f"WorkingDirectory={base_dir}\n"
+                f"Environment=ANTIMATERI_HOME={base_dir}\n"
+                f"ExecStart={args_str}\n"
+                "Restart=on-failure\n"
+                "RestartSec=5\n"
+                "\n"
+                "[Install]\n"
+                f"WantedBy={wanted_by}\n",
+                encoding="utf-8",
+            )
+            if shutil.which("systemctl"):
+                _run_cmd([*systemctl_prefix, "daemon-reload"])
+                _run_cmd([*systemctl_prefix, "enable", "antimateri.service"])
+        else:
+            if target.exists() and shutil.which("systemctl"):
+                _run_cmd([*systemctl_prefix, "disable", "antimateri.service"])
+            if target.exists():
+                target.unlink()
+            if shutil.which("systemctl"):
+                _run_cmd([*systemctl_prefix, "daemon-reload"])
+        return get_autostart_status()
+
     if enabled:
         target.parent.mkdir(parents=True, exist_ok=True)
         args_str = " ".join(f'"{a}"' for a in _backend_program_args(base_dir, mode))

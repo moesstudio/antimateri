@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 VERSION="$(grep -E '^version = ' "$ROOT_DIR/pyproject.toml" | head -n1 | cut -d'"' -f2 || true)"
-VERSION="${VERSION:-0.2.2}"
+VERSION="${VERSION:-0.2.3}"
 TARGET_TRIPLE="${TARGET_TRIPLE:-aarch64-apple-darwin}"
 BIN_DIR="$ROOT_DIR/desktop/src-tauri/binaries"
 mkdir -p "$BIN_DIR" "$ROOT_DIR/dist"

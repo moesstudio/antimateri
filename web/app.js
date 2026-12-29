@@ -1,26 +1,100 @@
 const TOKEN_KEY = "antimateri_admin_token";
 
 function getToken() {
-  return sessionStorage.getItem(TOKEN_KEY) || "";
+  try {
+    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch (_) {
+    return sessionStorage.getItem(TOKEN_KEY) || "";
+  }
 }
 
 function setToken(token) {
-  sessionStorage.setItem(TOKEN_KEY, token);
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch (_) {}
+  try {
+    sessionStorage.setItem(TOKEN_KEY, token);
+  } catch (_) {}
 }
 
 function clearToken() {
-  sessionStorage.removeItem(TOKEN_KEY);
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch (_) {}
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch (_) {}
+}
+
+async function tryAutoUnlock() {
+  try {
+    const res = await fetch("/api/auth/bootstrap", { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (data && data.auto_unlock && data.admin_token) {
+      setToken(String(data.admin_token).trim());
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {
+    ok = false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+  return ok;
+}
+
+async function openExternalUrl(url) {
+  const host = (window.location.hostname || "").toLowerCase();
+  const isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  if (!isLocal) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  try {
+    await api("/api/open-url", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+  } catch (_) {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }
 
 async function api(path, options = {}) {
-  const headers = Object.assign({}, options.headers || {}, {
+  const { _retriedAutoUnlock, ...fetchOptions } = options;
+  const headers = Object.assign({}, fetchOptions.headers || {}, {
     "X-Admin-Token": getToken(),
   });
-  if (options.body && !headers["Content-Type"]) {
+  if (fetchOptions.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  const res = await fetch(path, Object.assign({}, options, { headers }));
+  const res = await fetch(path, Object.assign({}, fetchOptions, { headers }));
   if (res.status === 401) {
+    if (!_retriedAutoUnlock && (await tryAutoUnlock())) {
+      return api(path, Object.assign({}, fetchOptions, { _retriedAutoUnlock: true }));
+    }
     showLogin("Invalid or missing admin token.");
     throw new Error("Unauthorized");
   }
@@ -80,6 +154,8 @@ function renderStatus(data) {
     osLabel = `${data.system.macos.ProductName || "macOS"} ${data.system.macos.ProductVersion || ""}`.trim();
   } else if (data.system.windows_release) {
     osLabel = data.system.windows_release;
+  } else if (data.system.linux_distro) {
+    osLabel = data.system.linux_distro;
   }
   const archLabel = data.system.architecture ? ` (${data.system.architecture})` : "";
   const ramLabel = data.system.memory_gb ? ` · ${Math.round(data.system.memory_gb)} GB RAM` : "";
@@ -551,10 +627,7 @@ document.getElementById("install-update-btn")?.addEventListener("click", async (
 document.getElementById("release-notes-btn")?.addEventListener("click", async (e) => {
   const url = e.currentTarget.dataset.url || "";
   if (!url) return;
-  await api("/api/open-url", {
-    method: "POST",
-    body: JSON.stringify({ url }),
-  });
+  await openExternalUrl(url);
 });
 
 document.getElementById("tunnel-action-btn")?.addEventListener("click", async (e) => {
@@ -568,10 +641,7 @@ document.getElementById("tunnel-action-btn")?.addEventListener("click", async (e
   } else {
     document.getElementById("tunnel-message").textContent = "Opening Tailscale approval in your browser...";
   }
-  await api("/api/open-url", {
-    method: "POST",
-    body: JSON.stringify({ url }),
-  });
+  await openExternalUrl(url);
 });
 
 document.getElementById("autostart-btn").addEventListener("click", async () => {
@@ -612,23 +682,29 @@ document.getElementById("browser-login-btn")?.addEventListener("click", async ()
 });
 
 document.getElementById("copy-url-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("copy-url-btn");
   const url = document.getElementById("mcp-url").textContent;
-  await navigator.clipboard.writeText(url);
+  const ok = await copyText(url);
+  if (btn) {
+    const prev = btn.textContent;
+    btn.textContent = ok ? "Copied!" : "Copy failed";
+    setTimeout(() => (btn.textContent = prev), 1500);
+  }
 });
 
 document.getElementById("quick-copy-url-btn").addEventListener("click", async () => {
   const url = document.getElementById("mcp-url").textContent;
-  await navigator.clipboard.writeText(url);
+  const ok = await copyText(url);
   const el = document.getElementById("quick-copy-status");
-  el.textContent = "MCP URL copied!";
+  el.textContent = ok ? "MCP URL copied!" : "Copy failed — select URL manually.";
   setTimeout(() => (el.textContent = ""), 2000);
 });
 
 document.getElementById("copy-secret-btn").addEventListener("click", async () => {
   const data = await api("/api/secret-token");
-  await navigator.clipboard.writeText(data.secret_token || "");
+  const ok = await copyText(data.secret_token || "");
   const el = document.getElementById("quick-copy-status");
-  el.textContent = "Secret Token copied!";
+  el.textContent = ok ? "Secret Token copied!" : "Copy failed — check secret-token.txt.";
   setTimeout(() => (el.textContent = ""), 2000);
 });
 
@@ -784,6 +860,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       setToken(token);
       history.replaceState(null, "", "/");
     }
+  }
+  if (!getToken()) {
+    await tryAutoUnlock();
   }
   if (!getToken()) {
     showLogin();

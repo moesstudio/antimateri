@@ -138,13 +138,27 @@ fn ensure_backend_running(project_root: &Path) {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
     #[cfg(not(target_os = "windows"))]
-    cmd.env(
-        "PATH",
-        format!(
-            "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-            project_root.join(".venv/bin").display()
-        ),
-    );
+    {
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let home_local_bin = std::env::var("HOME")
+            .map(|h| format!("{h}/.local/bin"))
+            .unwrap_or_default();
+        let combined_path = if existing_path.is_empty() {
+            format!(
+                "{}:{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin",
+                project_root.join(".venv/bin").display(),
+                home_local_bin
+            )
+        } else {
+            format!(
+                "{}:{}:{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin",
+                project_root.join(".venv/bin").display(),
+                existing_path,
+                home_local_bin
+            )
+        };
+        cmd.env("PATH", combined_path);
+    }
 
     if let Some(f) = log_file {
         if let Ok(f_err) = f.try_clone() {
@@ -196,7 +210,13 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
                 .stdin(Stdio::piped())
                 .spawn()
         })
-        .map_err(|e| format!("No clipboard tool (wl-copy/xclip) found: {e}"))?;
+        .or_else(|_| {
+            Command::new("xsel")
+                .args(["--clipboard", "--input"])
+                .stdin(Stdio::piped())
+                .spawn()
+        })
+        .map_err(|e| format!("No clipboard tool (wl-copy/xclip/xsel) found: {e}"))?;
 
     if let Some(stdin) = child.stdin.as_mut() {
         stdin

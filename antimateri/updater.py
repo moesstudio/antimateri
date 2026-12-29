@@ -83,6 +83,7 @@ def select_release_asset(
     assets: list[dict[str, Any]],
     system: str | None = None,
     machine: str | None = None,
+    prefer_deb: bool | None = None,
 ) -> dict[str, Any] | None:
     """Pick the best installer asset matching the target OS and CPU architecture."""
     os_name = (system or platform.system()).strip()
@@ -100,7 +101,15 @@ def select_release_asset(
             preferred = ("x64.dmg",)
     else:
         # Linux
-        if arch == "arm64":
+        if prefer_deb is None and system is None and platform.system() == "Linux" and not os.environ.get("APPIMAGE"):
+            prefer_deb = (
+                Path("/usr/bin/antimateri-backend").is_file()
+                or Path("/usr/bin/antimateri-desktop").is_file()
+                or Path("/etc/debian_version").is_file()
+            )
+        if prefer_deb:
+            preferred = ("arm64.deb", "aarch64.AppImage") if arch == "arm64" else ("amd64.deb", "amd64.AppImage")
+        elif arch == "arm64":
             preferred = ("aarch64.AppImage", "arm64.deb")
         else:
             preferred = ("amd64.AppImage", "amd64.deb")
@@ -546,6 +555,7 @@ class UpdateManager:
                 staged.chmod(staged.stat().st_mode | stat.S_IEXEC)
                 script = (
                     'sleep 1.5; '
+                    'pkill -x antimateri-desktop >/dev/null 2>&1 || true; '
                     'pkill -x antimateri-backend >/dev/null 2>&1 || true; '
                     'sleep 0.5; '
                     'mv -f "$1" "$2"; '
@@ -559,5 +569,30 @@ class UpdateManager:
                     stderr=subprocess.DEVNULL,
                 )
                 return "Installing AppImage update silently. Antimateri will reopen automatically."
-        platform_mac.open_app(str(installer_path.parent))
+        if installer_path.suffix.lower() == ".deb":
+            if getattr(os, "geteuid", lambda: 1)() == 0 and shutil.which("dpkg"):
+                script = (
+                    'sleep 1.5; '
+                    'pkill -x antimateri-backend >/dev/null 2>&1 || true; '
+                    'pkill -x antimateri-desktop >/dev/null 2>&1 || true; '
+                    'sleep 0.5; '
+                    'dpkg -i "$1" >/dev/null 2>&1 || true; '
+                    'rm -f "$1" >/dev/null 2>&1 || true; '
+                    'if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet antimateri.service; then '
+                    'systemctl restart antimateri.service >/dev/null 2>&1 || true; '
+                    'fi'
+                )
+                subprocess.Popen(
+                    ["/bin/sh", "-c", script, "_", str(installer_path)],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return "Installing .deb update silently in the background..."
+            if not platform_mac.is_headless_linux() and shutil.which("xdg-open"):
+                platform_mac.open_app(str(installer_path.parent))
+                return f"Update downloaded to {installer_path}."
+            return f"Update downloaded to {installer_path}. Install with: sudo dpkg -i '{installer_path}'"
+        if not platform_mac.is_headless_linux() and shutil.which("xdg-open"):
+            platform_mac.open_app(str(installer_path.parent))
         return f"Update downloaded to {installer_path}."

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -100,6 +101,21 @@ def _is_allowed_host(raw_host: str, extra_hosts: set[str] | None = None) -> bool
         hostname = host.rsplit(":", 1)[0]
     if hostname in {"127.0.0.1", "localhost", "[::1]", "testserver"}:
         return True
+    raw_ip = hostname[1:-1] if hostname.startswith("[") and hostname.endswith("]") else hostname
+    try:
+        ip = ipaddress.ip_address(raw_ip)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if (
+            isinstance(ip, ipaddress.IPv4Address)
+            and ip in ipaddress.ip_network("100.64.0.0/10")
+        ) or (
+            isinstance(ip, ipaddress.IPv6Address)
+            and ip in ipaddress.ip_network("fd7a:115c:a1e0::/48")
+        ):
+            return True
+    except ValueError:
+        pass
     if extra_hosts and hostname in extra_hosts:
         return True
     allowed_suffixes = (

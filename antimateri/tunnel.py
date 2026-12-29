@@ -151,7 +151,15 @@ class TunnelManager:
                 ]
             )
         else:
-            candidates.extend([Path("/usr/bin/tailscale"), Path("/usr/local/bin/tailscale")])
+            candidates.extend(
+                [
+                    Path("/usr/bin/tailscale"),
+                    Path("/usr/local/bin/tailscale"),
+                    Path("/usr/sbin/tailscale"),
+                    Path("/sbin/tailscale"),
+                    Path("/snap/bin/tailscale"),
+                ]
+            )
         for path in candidates:
             if path.is_file():
                 return str(path)
@@ -235,6 +243,10 @@ class TunnelManager:
                 )
             else:
                 err = combined or f"tailscale {subcmd} failed."
+                if platform.system() == "Linux" and (
+                    "access denied" in err.lower() or "operator" in err.lower()
+                ):
+                    err = f"{err} (Tip: run once on Linux: sudo tailscale set --operator=$USER)"
                 self.status = TunnelStatus(
                     mode="tailscale",
                     active=False,
@@ -304,6 +316,14 @@ class TunnelManager:
         venv_bin = self.base_dir / ".venv" / scripts_dir / bin_name
         if venv_bin.is_file():
             return str(venv_bin)
+        if os.name != "nt":
+            for candidate in (
+                Path("/usr/bin/cloudflared"),
+                Path("/usr/local/bin/cloudflared"),
+                Path.home() / ".local" / "bin" / "cloudflared",
+            ):
+                if candidate.is_file():
+                    return str(candidate)
         return None
 
     def _start_cloudflare(self, local_url: str) -> TunnelStatus:
@@ -525,7 +545,14 @@ class TunnelManager:
                 [Path("/opt/homebrew/bin/ngrok"), Path("/usr/local/bin/ngrok")]
             )
         else:
-            candidates.extend([Path("/usr/local/bin/ngrok"), Path("/usr/bin/ngrok")])
+            candidates.extend(
+                [
+                    Path("/usr/local/bin/ngrok"),
+                    Path("/usr/bin/ngrok"),
+                    Path("/snap/bin/ngrok"),
+                    Path.home() / ".local" / "bin" / "ngrok",
+                ]
+            )
         for path in candidates:
             if path.is_file():
                 return str(path)

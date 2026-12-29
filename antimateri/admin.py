@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -137,6 +139,32 @@ _EXT_LANG_MAP = {
 }
 
 
+_TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def _is_trusted_admin_client(host: str | None) -> bool:
+    """Return True for loopback and Tailscale mesh client IPs."""
+    if not host:
+        return False
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    try:
+        ip = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_V4:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _TAILSCALE_V6:
+        return True
+    return False
+
+
 def create_admin_app(
     ctx: RuntimeContext,
     admin_token: str,
@@ -178,6 +206,28 @@ def create_admin_app(
     @app.get("/api/health")
     async def api_health() -> dict[str, str]:
         return {"status": "ok", "service": "antimateri-admin", "version": __version__}
+
+    @app.get("/api/auth/bootstrap")
+    async def api_auth_bootstrap(request: Request) -> JSONResponse:
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+            raise HTTPException(status_code=403, detail="Cross-site bootstrap forbidden")
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            origin_host = (urlparse(origin).hostname or "").strip().lower()
+            req_host = (request.url.hostname or "").strip().lower()
+            if origin_host != req_host:
+                raise HTTPException(status_code=403, detail="Cross-origin bootstrap forbidden")
+        client_host = request.client.host if request.client else None
+        if ctx.config.admin_auto_unlock and _is_trusted_admin_client(client_host):
+            return JSONResponse(
+                {"auto_unlock": True, "admin_token": admin_token},
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(
+            {"auto_unlock": False},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/secret-token", dependencies=[Depends(require_admin)])
     async def api_secret_token() -> dict[str, str]:

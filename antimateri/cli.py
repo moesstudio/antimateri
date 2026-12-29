@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import signal
 
 import uvicorn
@@ -21,13 +22,20 @@ from antimateri.tunnel import TunnelManager
 from antimateri.updater import UpdateManager
 
 
-async def run_servers(mode: str | None = None, default_mode: str | None = None) -> None:
+async def run_servers(
+    mode: str | None = None,
+    default_mode: str | None = None,
+    admin_host: str | None = None,
+    admin_port: int | None = None,
+) -> None:
     base_dir = get_base_dir()
     config_existed = (base_dir / "config.json").exists()
     cfg = load_config(base_dir)
     if not config_existed and mode is None and default_mode:
         cfg.tunnel.mode = default_mode  # type: ignore[assignment]
         save_config(cfg, base_dir)
+    resolved_admin_host = admin_host or os.environ.get("ANTIMATERI_ADMIN_HOST") or cfg.admin_host
+    resolved_admin_port = admin_port or cfg.admin_port
     secret_token, admin_token = ensure_tokens(base_dir)
 
     tunnel_mode = mode or cfg.tunnel.mode
@@ -79,14 +87,14 @@ async def run_servers(mode: str | None = None, default_mode: str | None = None) 
     admin_server = uvicorn.Server(
         uvicorn.Config(
             admin_app,
-            host=cfg.admin_host,
-            port=cfg.admin_port,
+            host=resolved_admin_host,
+            port=resolved_admin_port,
             log_level="info",
         )
     )
 
     print(f"Antimateri MCP endpoint : {tunnel_status.url}/mcp ({tunnel_status.message})")
-    print(f"Antimateri Admin UI     : http://{cfg.admin_host}:{cfg.admin_port}")
+    print(f"Antimateri Admin UI     : http://{resolved_admin_host}:{resolved_admin_port}")
     print(f"Admin token file        : {base_dir / 'admin-token.txt'}")
 
     loop = asyncio.get_running_loop()
@@ -129,8 +137,26 @@ def main() -> None:
         default=None,
         help="Initial tunnel mode used only when config.json does not exist yet",
     )
+    parser.add_argument(
+        "--admin-host",
+        default=None,
+        help="Override Admin Dashboard bind host (or set ANTIMATERI_ADMIN_HOST)",
+    )
+    parser.add_argument(
+        "--admin-port",
+        type=int,
+        default=None,
+        help="Override Admin Dashboard bind port",
+    )
     args = parser.parse_args()
-    asyncio.run(run_servers(mode=args.mode, default_mode=args.default_mode))
+    asyncio.run(
+        run_servers(
+            mode=args.mode,
+            default_mode=args.default_mode,
+            admin_host=args.admin_host,
+            admin_port=args.admin_port,
+        )
+    )
 
 
 if __name__ == "__main__":

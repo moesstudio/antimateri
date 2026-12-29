@@ -173,10 +173,17 @@ class BrowserSession:
 
         exe_path, label = detect_system_browser(preferred=preferred)
         profile_dir = self._profile_dir()
+        if platform.system() == "Linux" and not (
+            os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        ):
+            headless = True
+        args = ["--disable-blink-features=AutomationControlled"]
+        if platform.system() == "Linux" and getattr(os, "geteuid", lambda: 1)() == 0:
+            args.extend(["--no-sandbox", "--disable-setuid-sandbox"])
         launch_kwargs: dict[str, Any] = {
             "headless": headless,
             "ignore_default_args": ["--enable-automation"],
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": args,
         }
         if headless:
             launch_kwargs["viewport"] = {"width": 1280, "height": 820}
@@ -393,6 +400,13 @@ def launch_manual_login_browser(
 ) -> dict[str, Any]:
     """Launch Brave/Chrome/Edge natively (no Playwright flags) on the shared browser-profile."""
     safe_url = validate_browser_url(url)
+    if platform.system() == "Linux" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        raise RuntimeError(
+            "Manual GUI browser login requires a desktop display ($DISPLAY or $WAYLAND_DISPLAY). "
+            "On headless Linux servers, use browser_open(headless=True) or connect via CDP."
+        )
     exe_path, label = detect_system_browser(preferred=preferred)
     if not exe_path:
         raise RuntimeError(

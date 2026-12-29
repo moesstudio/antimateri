@@ -57,8 +57,26 @@ class BackgroundTaskManager:
         if cwd:
             work_dir = self.ctx.path_guard().resolve(cwd, write=False)
         else:
-            fallback = self.ctx.config.allowed_paths[0] if self.ctx.config.allowed_paths else "~"
-            work_dir = self.ctx.path_guard().resolve(fallback, write=False)
+            work_dir = None
+            for raw in self.ctx.config.allowed_paths:
+                if Path(raw).expanduser().is_dir():
+                    work_dir = self.ctx.path_guard().resolve(raw, write=False)
+                    break
+            if work_dir is None:
+                if self.ctx.config.access_scope == "full":
+                    work_dir = self.ctx.path_guard().resolve(str(self.ctx.base_dir), write=False)
+                elif Path("~").expanduser().is_dir():
+                    try:
+                        work_dir = self.ctx.path_guard().resolve("~", write=False)
+                    except SecurityError:
+                        work_dir = None
+            if work_dir is None:
+                fallback = (
+                    self.ctx.config.allowed_paths[0]
+                    if self.ctx.config.allowed_paths
+                    else str(self.ctx.base_dir)
+                )
+                work_dir = self.ctx.path_guard().resolve(fallback, write=False)
 
         task_id = f"bg_{uuid.uuid4().hex[:8]}"
         log_dir = self.ctx.base_dir / "logs" / "tasks"

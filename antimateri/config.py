@@ -70,6 +70,14 @@ class TunnelConfig(BaseModel):
     ngrok_domain: str = ""
 
 
+def _default_allowed_paths() -> list[str]:
+    """Use ~/Documents & ~/Desktop when present; fall back to ~ on headless servers."""
+    candidates = ["~/Documents", "~/Desktop"]
+    if any(Path(p).expanduser().is_dir() for p in candidates):
+        return candidates
+    return ["~"]
+
+
 class AppConfig(BaseModel):
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8767
@@ -77,7 +85,7 @@ class AppConfig(BaseModel):
     admin_port: int = 8768
     auth: AuthConfig = Field(default_factory=AuthConfig)
     access_scope: Literal["full", "project_folders", "read_only"] = "project_folders"
-    allowed_paths: list[str] = Field(default_factory=lambda: ["~/Documents", "~/Desktop"])
+    allowed_paths: list[str] = Field(default_factory=_default_allowed_paths)
     tool_policies: dict[str, Literal["allow", "ask", "deny"]] = Field(
         default_factory=lambda: dict(DEFAULT_TOOL_POLICIES)
     )
@@ -85,6 +93,7 @@ class AppConfig(BaseModel):
     approval_timeout_seconds: int = 120
     include_global_skills: bool = True
     auto_update: bool = True
+    admin_auto_unlock: bool = True
 
 
 def get_base_dir() -> Path:
@@ -101,7 +110,8 @@ def load_config(base_dir: Path | None = None) -> AppConfig:
     config_path = root / "config.json"
     example_path = root / "config.example.json"
 
-    if not config_path.exists():
+    config_existed = config_path.exists()
+    if not config_existed:
         if example_path.exists():
             config_path.write_text(example_path.read_text(encoding="utf-8"), encoding="utf-8")
         else:
@@ -111,6 +121,9 @@ def load_config(base_dir: Path | None = None) -> AppConfig:
 
     raw = json.loads(config_path.read_text(encoding="utf-8"))
     cfg = AppConfig.model_validate(raw)
+    if not config_existed and not any(Path(p).expanduser().is_dir() for p in cfg.allowed_paths):
+        cfg.allowed_paths = ["~"]
+        save_config(cfg, root)
     # Merge any newly added default tool policies without overriding user choices.
     for tool_name, policy in DEFAULT_TOOL_POLICIES.items():
         cfg.tool_policies.setdefault(tool_name, policy)

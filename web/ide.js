@@ -1,22 +1,48 @@
 const TOKEN_KEY = "antimateri_admin_token";
 
 function getToken() {
-  return sessionStorage.getItem(TOKEN_KEY) || "";
+  try {
+    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch (_) {
+    return sessionStorage.getItem(TOKEN_KEY) || "";
+  }
 }
 
 function setToken(tok) {
-  sessionStorage.setItem(TOKEN_KEY, tok);
+  try {
+    localStorage.setItem(TOKEN_KEY, tok);
+  } catch (_) {}
+  try {
+    sessionStorage.setItem(TOKEN_KEY, tok);
+  } catch (_) {}
+}
+
+async function tryAutoUnlock() {
+  try {
+    const res = await fetch("/api/auth/bootstrap", { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (data && data.auto_unlock && data.admin_token) {
+      setToken(String(data.admin_token).trim());
+      return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 async function api(path, options = {}) {
-  const headers = Object.assign({}, options.headers || {}, {
+  const { _retriedAutoUnlock, ...fetchOptions } = options;
+  const headers = Object.assign({}, fetchOptions.headers || {}, {
     "X-Admin-Token": getToken(),
   });
-  if (options.body && !headers["Content-Type"]) {
+  if (fetchOptions.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  const res = await fetch(path, Object.assign({}, options, { headers }));
+  const res = await fetch(path, Object.assign({}, fetchOptions, { headers }));
   if (res.status === 401) {
+    if (!_retriedAutoUnlock && (await tryAutoUnlock())) {
+      return api(path, Object.assign({}, fetchOptions, { _retriedAutoUnlock: true }));
+    }
     document.getElementById("ide-auth-notice").classList.remove("hidden");
     throw new Error("Unauthorized");
   }
@@ -508,6 +534,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       setToken(token);
       history.replaceState(null, "", "/ide");
     }
+  }
+  if (!getToken()) {
+    await tryAutoUnlock();
   }
   if (!getToken()) {
     document.getElementById("ide-auth-notice").classList.remove("hidden");

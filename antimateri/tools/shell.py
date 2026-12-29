@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from antimateri import platform_mac
 from antimateri.security import CommandGuard, SecurityError
 from antimateri.tools import RuntimeContext, execute_with_guardrails
+
+
+def _resolve_default_cwd(ctx: RuntimeContext) -> Path:
+    for raw in ctx.config.allowed_paths:
+        if Path(raw).expanduser().is_dir():
+            return ctx.path_guard().resolve(raw, write=False)
+    if ctx.config.access_scope == "full":
+        return ctx.path_guard().resolve(str(ctx.base_dir), write=False)
+    if Path("~").expanduser().is_dir():
+        try:
+            return ctx.path_guard().resolve("~", write=False)
+        except SecurityError:
+            pass
+    fallback = ctx.config.allowed_paths[0] if ctx.config.allowed_paths else str(ctx.base_dir)
+    return ctx.path_guard().resolve(fallback, write=False)
 
 MAX_OUTPUT_BYTES = 32 * 1024
 
@@ -30,8 +46,7 @@ async def run_shell_impl(
     if cwd:
         work_dir = ctx.path_guard().resolve(cwd, write=False)
     else:
-        fallback = ctx.config.allowed_paths[0] if ctx.config.allowed_paths else "~"
-        work_dir = ctx.path_guard().resolve(fallback, write=False)
+        work_dir = _resolve_default_cwd(ctx)
 
     shell_cmd = platform_mac.get_shell_command(command)
     proc = await asyncio.create_subprocess_exec(
