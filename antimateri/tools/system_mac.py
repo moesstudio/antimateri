@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from antimateri import platform_mac
@@ -12,10 +13,14 @@ from antimateri.tools import RuntimeContext, execute_with_guardrails
 def register_system_tools(mcp_server: Any, ctx: RuntimeContext) -> None:
     @mcp_server.tool()
     async def system_info() -> dict[str, Any]:
-        """Return hardware, OS version, memory, and uptime summary (macOS, Windows, Linux)."""
-        return await execute_with_guardrails(
-            ctx, "system_info", {}, platform_mac.get_system_info
-        )
+        """Return hardware (CPU model, RAM, physical disks, storage mounts), OS version, uptime, and access_scope/allowed_paths (macOS, Windows, Linux)."""
+        def _info() -> dict[str, Any]:
+            data = platform_mac.get_system_info()
+            data["access_scope"] = ctx.config.access_scope
+            data["allowed_paths"] = [str(Path(p).expanduser()) for p in ctx.config.allowed_paths]
+            return data
+
+        return await execute_with_guardrails(ctx, "system_info", {}, _info)
 
     @mcp_server.tool()
     async def clipboard_get() -> str:

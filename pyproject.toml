@@ -1,6 +1,6 @@
 [project]
 name = "antimateri"
-version = "0.2.3"
+version = "0.2.4"
 description = "Cross-platform MCP Server, Split-View Desktop App & Built-in IDE for safe AI-assisted computer control (macOS, Windows, Linux)"
 readme = "README.md"
 license = { file = "LICENSE" }

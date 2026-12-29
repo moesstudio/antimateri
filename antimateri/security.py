@@ -56,7 +56,7 @@ class PathGuard:
                 continue
 
         raise SecurityError(
-            f"Path '{raw_path}' (resolved: '{resolved}') is outside allowed_paths."
+            f"Path '{raw_path}' (resolved: '{resolved}') is outside allowed_paths. Allowed roots: {self.allowed_roots}"
         )
 
 

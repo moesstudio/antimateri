@@ -121,7 +121,13 @@ def load_config(base_dir: Path | None = None) -> AppConfig:
 
     raw = json.loads(config_path.read_text(encoding="utf-8"))
     cfg = AppConfig.model_validate(raw)
-    if not config_existed and not any(Path(p).expanduser().is_dir() for p in cfg.allowed_paths):
+    is_missing_desktop_defaults = (
+        cfg.allowed_paths == ["~/Documents", "~/Desktop"]
+        and not any(Path(p).expanduser().is_dir() for p in cfg.allowed_paths)
+    )
+    if (
+        not config_existed and not any(Path(p).expanduser().is_dir() for p in cfg.allowed_paths)
+    ) or is_missing_desktop_defaults:
         cfg.allowed_paths = ["~"]
         save_config(cfg, root)
     # Merge any newly added default tool policies without overriding user choices.

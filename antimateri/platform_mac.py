@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import plistlib
@@ -94,6 +95,174 @@ def get_shell_command(command: str) -> list[str]:
     return ["/bin/sh", "-c", command]
 
 
+def _read_linux_cpu_model(cpuinfo_path: Path = Path("/proc/cpuinfo")) -> str | None:
+    """Return the first CPU model name from /proc/cpuinfo."""
+    if not cpuinfo_path.is_file():
+        return None
+    try:
+        for line in cpuinfo_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            if key.strip() in {"model name", "Model", "Hardware"}:
+                cleaned = val.strip()
+                if cleaned:
+                    return cleaned
+    except OSError:
+        return None
+    return None
+
+
+def _parse_lsblk_disks(raw_json: str) -> list[dict[str, Any]]:
+    """Parse `lsblk -J -d -o NAME,MODEL,SIZE,TYPE,TRAN,ROTA` JSON into physical disk summaries."""
+    try:
+        data = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    devices = data.get("blockdevices") if isinstance(data, dict) else None
+    if not isinstance(devices, list):
+        return []
+    disks: list[dict[str, Any]] = []
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        name = str(dev.get("name") or "").strip()
+        dev_type = str(dev.get("type") or "").strip().lower()
+        if not name or dev_type in {"loop", "ram", "zram"} or name.startswith(("loop", "ram", "zram")):
+            continue
+        rota_raw = dev.get("rota")
+        is_rotational = rota_raw in {True, 1, "1", "true", "True"}
+        media = ""
+        if dev_type == "disk":
+            media = "HDD" if is_rotational else "SSD"
+        disks.append(
+            {
+                "name": name,
+                "model": str(dev.get("model") or "").strip(),
+                "size": str(dev.get("size") or "").strip(),
+                "type": dev_type,
+                "transport": str(dev.get("tran") or "").strip(),
+                "media": media,
+            }
+        )
+    return disks
+
+
+def _get_linux_disks_and_mounts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect physical disks (lsblk) and mounted filesystems (df / disk_usage) on Linux."""
+    disks: list[dict[str, Any]] = []
+    if shutil.which("lsblk"):
+        try:
+            res = _run_cmd(
+                ["lsblk", "-J", "-d", "-o", "NAME,MODEL,SIZE,TYPE,TRAN,ROTA"],
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                disks = _parse_lsblk_disks(res.stdout)
+        except Exception:
+            disks = []
+
+    mounts: list[dict[str, Any]] = []
+    if shutil.which("df"):
+        try:
+            res = _run_cmd(
+                [
+                    "df",
+                    "-h",
+                    "-x",
+                    "tmpfs",
+                    "-x",
+                    "devtmpfs",
+                    "-x",
+                    "squashfs",
+                    "-x",
+                    "overlay",
+                    "--output=source,fstype,size,used,avail,pcent,target",
+                ],
+                timeout=5,
+            )
+            if res.returncode == 0:
+                lines = res.stdout.splitlines()
+                for line in lines[1:]:
+                    parts = line.split(None, 6)
+                    if len(parts) < 7:
+                        continue
+                    mounts.append(
+                        {
+                            "source": parts[0],
+                            "fstype": parts[1],
+                            "size": parts[2],
+                            "used": parts[3],
+                            "avail": parts[4],
+                            "use_percent": parts[5],
+                            "mountpoint": parts[6].strip(),
+                        }
+                    )
+        except Exception:
+            mounts = []
+
+    if not mounts:
+        try:
+            usage = shutil.disk_usage("/")
+            mounts.append(
+                {
+                    "source": "/",
+                    "fstype": "",
+                    "size": f"{round(usage.total / (1024**3), 1)}G",
+                    "used": f"{round(usage.used / (1024**3), 1)}G",
+                    "avail": f"{round(usage.free / (1024**3), 1)}G",
+                    "use_percent": f"{round((usage.used / usage.total) * 100) if usage.total else 0}%",
+                    "mountpoint": "/",
+                }
+            )
+        except Exception:
+            pass
+
+    return disks, mounts
+
+
+def _get_basic_mounts() -> list[dict[str, Any]]:
+    """Collect basic filesystem mount usage summaries on macOS and Windows."""
+    system = platform.system()
+    targets: list[str] = []
+    if system == "Darwin":
+        targets.append("/")
+        volumes = Path("/Volumes")
+        if volumes.is_dir():
+            try:
+                for entry in sorted(volumes.iterdir()):
+                    if entry.is_dir() and not entry.is_symlink():
+                        targets.append(str(entry))
+            except OSError:
+                pass
+    elif system == "Windows":
+        for code in range(ord("A"), ord("Z") + 1):
+            drive = f"{chr(code)}:\\"
+            if os.path.exists(drive):
+                targets.append(drive)
+    else:
+        targets.append("/")
+
+    mounts: list[dict[str, Any]] = []
+    for target in targets:
+        try:
+            usage = shutil.disk_usage(target)
+            mounts.append(
+                {
+                    "source": target,
+                    "fstype": "",
+                    "size": f"{round(usage.total / (1024**3), 1)}G",
+                    "used": f"{round(usage.used / (1024**3), 1)}G",
+                    "avail": f"{round(usage.free / (1024**3), 1)}G",
+                    "use_percent": f"{round((usage.used / usage.total) * 100) if usage.total else 0}%",
+                    "mountpoint": target,
+                }
+            )
+        except OSError:
+            continue
+    return mounts
+
+
 def get_system_info() -> dict[str, Any]:
     """Return host, OS version, architecture, CPU/memory summary, and uptime."""
     system = platform.system()
@@ -117,9 +286,20 @@ def get_system_info() -> dict[str, Any]:
                 info["macos"] = sw
 
         if shutil.which("sysctl"):
+            try:
+                cpu = _run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"])
+                if cpu.returncode == 0 and cpu.stdout.strip():
+                    info["cpu_model"] = cpu.stdout.strip()
+            except Exception:
+                pass
             mem = _run_cmd(["sysctl", "-n", "hw.memsize"])
             if mem.returncode == 0 and mem.stdout.strip().isdigit():
                 info["memory_gb"] = round(int(mem.stdout.strip()) / (1024**3), 2)
+
+        try:
+            info["mounts"] = _get_basic_mounts()
+        except Exception:
+            pass
 
         if shutil.which("uptime"):
             up = _run_cmd(["uptime"])
@@ -131,6 +311,12 @@ def get_system_info() -> dict[str, Any]:
         distro = _read_linux_distro()
         if distro:
             info["linux_distro"] = distro
+        try:
+            cpu_model = _read_linux_cpu_model()
+            if cpu_model:
+                info["cpu_model"] = cpu_model
+        except Exception:
+            pass
         meminfo = Path("/proc/meminfo")
         if meminfo.is_file():
             for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -138,13 +324,26 @@ def get_system_info() -> dict[str, Any]:
                     parts = line.split()
                     if len(parts) >= 2 and parts[1].isdigit():
                         info["memory_gb"] = round(int(parts[1]) / (1024**2), 2)
-                    break
+                elif line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        info["memory_available_gb"] = round(int(parts[1]) / (1024**2), 2)
+        try:
+            physical_disks, mounts = _get_linux_disks_and_mounts()
+            info["physical_disks"] = physical_disks
+            info["disk_count"] = len(physical_disks)
+            info["mounts"] = mounts
+        except Exception:
+            pass
         if shutil.which("uptime"):
             up = _run_cmd(["uptime"])
             if up.returncode == 0:
                 info["uptime"] = up.stdout.strip()
     elif system == "Windows":
         info["platform"] = platform.platform()
+        proc_name = platform.processor().strip()
+        if proc_name:
+            info["cpu_model"] = proc_name
         ver = platform.version()
         info["windows_version"] = ver
         release = platform.release()
@@ -173,6 +372,10 @@ def get_system_info() -> dict[str, Any]:
             stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
                 info["memory_gb"] = round(stat.ullTotalPhys / (1024**3), 2)
+        except Exception:
+            pass
+        try:
+            info["mounts"] = _get_basic_mounts()
         except Exception:
             pass
 

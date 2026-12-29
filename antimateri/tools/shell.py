@@ -76,7 +76,7 @@ def register_shell_tools(mcp_server: Any, ctx: RuntimeContext) -> None:
     async def run_shell(
         command: str, cwd: str | None = None, timeout: int = 30
     ) -> dict[str, Any]:
-        """Run a native shell command (PowerShell/zsh/bash) inside an allowed directory."""
+        """Run a native shell command (PowerShell/zsh/bash) inside an allowed directory (omit cwd to use the default allowed workspace)."""
         return await execute_with_guardrails(
             ctx,
             "run_shell",

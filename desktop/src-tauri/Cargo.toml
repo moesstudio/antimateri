@@ -1,6 +1,6 @@
 [package]
 name = "antimateri-desktop"
-version = "0.2.3"
+version = "0.2.4"
 description = "Antimateri Split-View Desktop App & Built-in IDE (Gemini Web + Monaco Editor + Local Control Center)"
 authors = ["Mustamar (MoesStudio)"]
 license = "MIT"

@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 
 from antimateri import platform_mac
 from antimateri.admin import _is_trusted_admin_client, create_admin_app
-from antimateri.config import AppConfig
-from antimateri.security import ApprovalQueue, AuditLogger
+from antimateri.config import AppConfig, load_config, save_config
+from antimateri.security import ApprovalQueue, AuditLogger, PathGuard, SecurityError
 from antimateri.server import _is_allowed_host
 from antimateri.tools import RuntimeContext
 from antimateri.tools import browser as browser_mod
@@ -235,3 +235,74 @@ def test_linux_systemd_user_autostart_unit(tmp_path: Path, monkeypatch: pytest.M
         st_off = platform_mac.set_autostart(False, base_dir=tmp_path, mode="cloudflare")
         assert st_off["enabled"] is False
         assert not service_path.exists()
+
+
+def test_load_config_auto_heals_missing_desktop_defaults_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    cfg_dir = tmp_path / "app"
+    cfg_dir.mkdir()
+    save_config(AppConfig(allowed_paths=["~/Documents", "~/Desktop"]), cfg_dir)
+
+    healed = load_config(cfg_dir)
+    assert healed.allowed_paths == ["~"]
+
+    # Custom allowed_paths must be preserved even if they do not exist yet
+    custom_dir = tmp_path / "custom-app"
+    custom_dir.mkdir()
+    save_config(AppConfig(allowed_paths=["/srv/nas/media"]), custom_dir)
+    kept = load_config(custom_dir)
+    assert kept.allowed_paths == ["/srv/nas/media"]
+
+
+def test_read_linux_cpu_model_and_parse_lsblk_disks(tmp_path: Path) -> None:
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text(
+        "processor\t: 0\n"
+        "vendor_id\t: GenuineIntel\n"
+        "model name\t: Intel(R) N100\n",
+        encoding="utf-8",
+    )
+    assert platform_mac._read_linux_cpu_model(cpuinfo) == "Intel(R) N100"
+
+    lsblk_json = """
+    {
+      "blockdevices": [
+        {"name": "nvme0n1", "model": "WD Blue SN580", "size": "500G", "type": "disk", "tran": "nvme", "rota": false},
+        {"name": "sda", "model": "WDC WD40EFPX", "size": "3.6T", "type": "disk", "tran": "sata", "rota": true},
+        {"name": "loop0", "model": null, "size": "63M", "type": "loop", "tran": null, "rota": false}
+      ]
+    }
+    """
+    disks = platform_mac._parse_lsblk_disks(lsblk_json)
+    assert len(disks) == 2
+    assert disks[0] == {
+        "name": "nvme0n1",
+        "model": "WD Blue SN580",
+        "size": "500G",
+        "type": "disk",
+        "transport": "nvme",
+        "media": "SSD",
+    }
+    assert disks[1] == {
+        "name": "sda",
+        "model": "WDC WD40EFPX",
+        "size": "3.6T",
+        "type": "disk",
+        "transport": "sata",
+        "media": "HDD",
+    }
+
+
+def test_path_guard_error_lists_allowed_roots(tmp_path: Path) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    guard = PathGuard("project_folders", [str(allowed)])
+    with pytest.raises(SecurityError, match="Allowed roots:"):
+        guard.resolve(str(outside))
