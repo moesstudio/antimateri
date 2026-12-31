@@ -7,7 +7,8 @@ secret-token.txt
 admin-token.txt
 oauth-state.json
 public-url.txt
-memory.md
+/memory.md
+!.antimateri/MEMORY.md
 AGENT_RULES.md
 schedules.json
 mcp_bridges.json
